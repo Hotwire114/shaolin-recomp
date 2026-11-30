@@ -1,11 +1,12 @@
 <p align="center">
-  <img src="docs/logo.png" alt="Way of the Fist" width="640"><br>
-  <b>Shaolin native recomp</b>
+  <img src="docs/logo.png" alt="Way of the Fist" width="640">
 </p>
 
-An unofficial native PC port of **Shaolin** (PlayStation, 1999/2000, European version SLES-01658), built by **static recompilation** with the open-source [psxrecomp](https://github.com/RetroPortingToolKit/psxrecomp) toolkit, the same way as [Jailbreak Recomp](https://github.com/Hotwire114/jailbreak-recomp). The game's PlayStation code is translated into C ahead of time and compiled for Windows: the game runs as native code, not in an emulator.
+# Shaolin Recomp
 
-**You need your own copy of the game.** This repository contains no game code, no game assets and no Sony BIOS. The launcher reads your disc image, checks that it is the supported European release, and compiles the native game on your PC from it. Nothing from the game is ever downloaded or distributed.
+An unofficial native PC port of **Shaolin** (PlayStation, 1999, European version SLES-01658), built by **static recompilation** with the open-source [psxrecomp](https://github.com/RetroPortingToolKit/psxrecomp) toolkit, the same way as [Jailbreak Recomp](https://github.com/Hotwire114/jailbreak-recomp). The PlayStation game code is translated into C ahead of time and compiled for Windows. It isn't an emulator running the game image: the game runs as native code, which is what makes widescreen, high resolutions and the PC features below possible.
+
+**You need your own copy of the game.** This repository contains no game code, no game assets and no Sony BIOS. The launcher reads your disc image, checks it's the supported European release, and compiles the native game on your PC from it. Nothing from the game is ever downloaded or distributed.
 
 ## Screenshots
 
@@ -20,39 +21,47 @@ An unofficial native PC port of **Shaolin** (PlayStation, 1999/2000, European ve
 
 ## Download and play
 
-1. Get the latest **ShaolinRecomp_x.y.zip** from the [Releases](../../releases) page, unzip it, and run `ShaolinRecomp.exe`.
-2. **Find your game (.bin)**: pick the .bin, .cue or .iso of your Shaolin disc (Europe, SLES-01658). The launcher reads the image and checks the game file against the original release; a modified or damaged copy, or a different game, is turned away. Until it passes the check, the launcher shows only its own logo and uses nothing from the game.
-3. The first setup downloads the pinned build tools (about 210 MB from the psxrecomp project's public releases), checks them, then compiles the game on your PC's cores. This takes about 5 to 20 minutes depending on your PC, and only happens once. Keep the window open.
-4. Press **Play**.
+Get the latest **ShaolinRecomp_x.y.zip** from the [Releases](../../releases) page, unzip it, and run `ShaolinRecomp.exe`.
 
-Requirements: Windows 10 or 11 (64-bit), about 6 GB of free disk space, and an internet connection for the first setup. Your game lives in `%LOCALAPPDATA%\ShaolinRecomp` (saves in `saves\`).
+1. **Find your game (.bin)**: pick your own disc image (.bin/.cue or .iso, European version). A modified copy or a different game is turned away, and until your disc passes the check the launcher uses nothing from the game.
+2. The first setup downloads the pinned build tools (about 210 MB from the psxrecomp project's public releases), then compiles the game on your PC's cores. This takes about 5-20 minutes depending on your PC, only the first time. Keep the window open.
+3. Press **Play**.
 
-Some antivirus programs (Norton, for example) hold a newly built, unsigned exe on its first start, so the game looks frozen for a moment. Wait, or start it again, or add an exclusion for that folder.
+Requirements: Windows 10 or 11 (64-bit), about 6 GB of disk space, and an internet connection for the first setup. After that the game runs offline. Data lives in `%LOCALAPPDATA%\ShaolinRecomp` (saves in `saves\`).
 
-## What's different from the PlayStation version
+Some antivirus programs (Norton, for example) hold a newly built, unsigned exe on its first launch, so the game looks frozen. Wait, or close it and press Play again, or add an exclusion for that folder.
 
-- **Fights at the right speed.** Fights and the story run at the game's own pace (30 game steps a second, as on the PlayStation), with extra CPU time per frame so crowded 4-fighter fights hold it.
-- **60 Hz timing.** The European disc runs at 50 Hz; the port runs it on 60 Hz timing, the speed of the original 60 Hz release. Menus draw at 60; fights and the story keep their own 30 game frames a second, as on the PlayStation. **Options > Frame rate > Original (50 Hz)** restores the PAL disc's own timing.
-- **Widescreen 16:9 and 21:9.** A wider view of the 3D world, not a stretched picture: the 3D projection is widened, the game's own off-screen culling is widened when your game is compiled, and the HUD keeps its shape. Title, menus and loading cards are pictures painted for 4:3, so they stay 4:3 in the middle with a soft, darkened blur of themselves filling the sides instead of black bars. Movies stay 4:3 with black bars.
-- **Render resolution** up to 4K, **anti-aliasing** (FXAA, FXAA HQ), **texture filters** (Sharp, Smooth, xBR), **Window / Borderless / Fullscreen** and V-Sync, all from the launcher.
-- **HD HUD and text** (on by default). Letters, HUD frames, icons and menu text are redrawn smooth at your render resolution, outlines included, by an edge-directed pixel-art upscaler (xBR level 2) that runs on the graphics card for 2D sprites only. Painted 2D art (character portraits, the Style Select and menu backdrops) is smoothed with a Catmull-Rom filter instead, which removes the pixel steps without redrawing anything; cut-out outlines are smoothed too. The 3D world and movies keep your own texture filter. **Options > HUD and text > Original** brings back the PlayStation's pixels. No measurable cost: a 4-fighter battle holds 60 at 4K either way.
-- **Textures in true perspective.** On the PlayStation, wall and floor textures swim and bend as the camera moves. The port keeps the exact depth of every 3D vertex in the game's own drawing code and maps textures with full perspective, everywhere, at no cost to the frame rate.
-- **Third-person story camera.** When you choose NEW GAME or CONTINUE, the game asks which camera you want: TOP-DOWN (the PlayStation's own high view) or THIRD PERSON (behind you at the hero's height, looking ahead). Your answer is remembered for next time. The third-person camera grows with the hero from child to adult, and buildings or walls between you and the camera turn see-through. L2 still rises to the game's overview of the whole town, and back. Villagers are placed out to about three times the original distance in this view, so they are already standing in the street ahead instead of popping in (the game keeps two villagers loaded at a time; the two nearest get them, and people who stand together, like the twins, appear together).
-- **Smooth shadows** (Options > Shadows). Character shadows get smooth, rounded outlines instead of the blocky steps of their tiny texture, in the story and in fights. Shows at raised render resolutions; Original keeps the PlayStation's edges.
-- **Keyboard and mouse.** A PC keyboard layout out of the box (WASD or arrows, K/Enter confirm, I/Backspace back, J/L the other face buttons, U O Y P shoulders, Esc Start), a classic layout, or your own keys (Controls). In the menus the mouse wheel moves, left click chooses and right click goes back; on the Option and PC OPTION screens you can point at a row.
-- **Fast loading** (on by default). Disc reads run 8x faster and loading screens run unthrottled, so a fight loads in about 5 seconds instead of 14 and the Option screen in 2 instead of 5. Music and speech streams still play at their own speed. **Options > Fast loading > Off** gives the original disc timing.
-- **QUIT on the main menu.** A QUIT row under OPTION, in the menu's own lettering, closes the game.
-- **PC options in the game.** Main menu > OPTION has a **PC OPTIONS** row, drawn in the game's own font, for frame rate, screen shape, display mode, resolution, filter, smoothing, HUD and loading. Changes apply at once and are saved for the launcher too.
-- **Cheats** for the story (launcher > Cheats): unlimited vitality, unlimited endurance, max money, max level and stats. All off by default.
-- **Native code everywhere.** The boot executable and all 46 code modules in `BIN/OVER.FLD` are compiled ahead of time. Code the game loads later from its character and stage packages is compiled in the background the first time it runs, with the same build tools.
-- **Controllers:** any XInput controller (Xbox-style pads), in the launcher and in the game. Player 1 takes the first pad connected, with the keyboard working alongside it; player 2 takes the second.
+## What's new compared with the PlayStation version
+
+### Frame rate and speed
+- **60 Hz timing.** The European disc runs at 50 Hz; this runs it at 60 Hz, the speed of the original 60 Hz release. Menus run at 60, and fights and the story keep the game's own 30 frames a second, as on the PlayStation. **Original (50 Hz)** is one option away if you want the PAL timing back.
+- **Fights hold their speed.** Crowded four-fighter fights get extra CPU time, so they never slow down.
+- **Fast loading.** Fights load in about 5 seconds instead of 14. Music and speech still play at normal speed. Can be switched off.
+
+### Picture
+- **Widescreen 16:9 and 21:9.** A real wider view of the 3D world (not stretched), with the HUD kept in shape. Title, menus and loading screens are painted for 4:3, so they stay 4:3 with a soft blur of themselves at the sides instead of black bars.
+- **Render resolution** from native up to 4K, **anti-aliasing** (FXAA, FXAA HQ) and **texture filters** (Sharp, Smooth, xBR). Window, borderless or fullscreen.
+- **HD HUD and lettering.** Text, icons and HUD frames are redrawn smooth at your resolution, and painted art like the portraits is smoothed. **Original** brings back the PlayStation's pixels.
+- **No more swimming textures.** Wall and floor textures stay put as the camera moves, instead of bending like they did on the PS1.
+- **Smooth shadows.** Rounded shadow edges instead of blocky steps, in the story and in fights.
+
+### Story
+- **Third-person camera (experimental).** When you pick NEW GAME or CONTINUE, the game asks which camera you want: **TOP-DOWN** (the original view) or **THIRD PERSON**, a camera behind your character looking ahead. It adjusts as your character grows up, buildings in the way turn see-through, and L2 still shows the overview of the whole town. Villagers appear from further away, so they don't pop in. It's still experimental: the game was only ever made for the top-down view, so expect the odd rough edge. Your choice is remembered for next time.
+- **Cheats** (all off to start): unlimited vitality, unlimited endurance, max money, max level and stats.
+
+### Quality of life
+- **PC OPTIONS** inside the game's own Option menu, in the game's font. Frame rate, screen, resolution, filter, HUD and loading, all applied without leaving the game.
+- **QUIT** on the game's main menu.
+- **Controllers.** Any Xbox-style controller works in the launcher and the game. Player 1 uses the first controller (the keyboard works alongside it), player 2 the second.
+- **Keyboard and mouse.** A PC keyboard layout out of the box, a classic layout, or your own keys. In the menus, scroll to move, click to choose and right-click to go back.
 
 ## Known limitations
 
-- Windows only, and only the European release (SLES-01658) is supported.
-- The story and fights draw the game's own 30 new pictures a second, as on the PlayStation (menus draw at 60). The game's logic steps a fixed amount per frame, so running it faster would make everything faster.
-- The faint motion trail the game lays over a fight's winning pose is left out: at raised render resolutions it showed as a blocky, shifted copy of the scene.
-- 21:9 has not been checked in the game.
+- Windows only, and only the European release (SLES-01658).
+- The story and fights run at the game's own 30 frames a second, as on the PlayStation. The game's logic moves a fixed amount every frame, so running it faster would just make everything faster.
+- The third-person camera is experimental (see above).
+- The faint motion trail over a fight's winning pose is left out, as it looked like a blocky copy of the scene at higher resolutions.
+- 21:9 hasn't been fully tested.
 
 ## How it works (for the curious)
 
