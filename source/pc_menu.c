@@ -70,7 +70,8 @@ static int guest_streq(uint32_t ptr, const char *s) {
     const uint8_t *g = g_psx_ram + (ptr & 0x1FFFFFu);
     return !strncmp((const char *)g, s, strlen(s) + 1);
 }
-static int option_screen(void) { return g_psx_ram && rd32(OPT_MODULE) == OPT_MODULE_ID; }
+int sh_online_session(void);   /* shaolin_pc.c */
+static int option_screen(void) { return g_psx_ram && !sh_online_session() && rd32(OPT_MODULE) == OPT_MODULE_ID; }
 
 /* ---- Settings ------------------------------------------------------------- */
 enum { R_FPS, R_ASPECT, R_DISPLAY, R_RES, R_FILTER, R_AA, R_HUD, R_LOADING, R_EXIT, R_COUNT };
@@ -205,7 +206,16 @@ static uint16_t mouse_apply(uint16_t buttons) {
 
 uint16_t sh_keyboard_word(void);   /* sh_window.cpp */
 uint16_t sh_mm_pad(uint16_t buttons);   /* sh_mainmenu.c: QUIT row, camera question */
+uint16_t sh_online_flow(int slot, uint16_t buttons);   /* sh_mainmenu.c: online, straight to Versus */
+int sh_online_flow_test(void);
+void sh_ach_pad(int slot, uint16_t buttons);   /* sh_achievements.c: controllers used in a fight */
 void __wrap_sio_set_pad_state_slot(int slot, uint16_t buttons) {
+    sh_ach_pad(slot, buttons);
+    /* Online, the pads are the session's (the same on every player's PC): nothing local is
+     * added, and no PC menu takes input, so every game sees exactly the same buttons. The one
+     * change, the same on every PC, keeps the game in Versus (sh_online_flow). */
+    if (sh_online_session()) { __real_sio_set_pad_state_slot(slot, sh_online_flow(slot, buttons)); return; }
+    if (sh_online_flow_test()) { __real_sio_set_pad_state_slot(slot, sh_online_flow(slot, buttons)); return; }
     if (slot == 0) { buttons &= sh_keyboard_word(); buttons = mouse_apply(buttons); buttons = sh_mm_pad(buttons); }   /* pad + keyboard + mouse */
     pad_menu(slot, buttons);
 }
@@ -282,8 +292,11 @@ static void resize_panel(int half_w, int h) {
 }
 
 void __real_func_80020AB0(CPUState *cpu);
+void sh_boss_font(CPUState *cpu);   /* sh_bossstyle.c: the name Boss */
+void sh_boss_font_ok(CPUState *cpu);
 void __wrap_func_80020AB0(CPUState *cpu) {
     int fresh = cpu->pc == 0u || cpu->pc == FONT_FN;
+    if (fresh) { sh_boss_font(cpu); sh_boss_font_ok(cpu); }
     if (fresh && !chained && option_screen() && (cpu->gpr[7] & 0x80000000u)) {
         uint32_t text = cpu->gpr[6];
         int y = (int16_t)cpu->gpr[5];

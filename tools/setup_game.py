@@ -152,8 +152,9 @@ def extract_library(archive, destination, prefix):
             if '\\' in name or ':' in name or name.startswith('/') or '..' in name.split('/'): raise RuntimeError('Unsafe archive path.')
             target = (destination / name).resolve()
             if not str(target).lower().startswith(str(base).lower() + os.sep): raise RuntimeError('Archive path escaped installation.')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with z.open(entry) as src, open(target, 'wb') as out: shutil.copyfileobj(src, out)
+            longp = pathlib.Path('\\\\?\\' + str(target)) if os.name == 'nt' else target   # deep source trees pass 260 characters
+            longp.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(entry) as src, open(longp, 'wb') as out: shutil.copyfileobj(src, out)
 
 try:
     # The build tools can't use a folder whose path has letters outside plain English (GitHub
@@ -213,6 +214,25 @@ try:
             receipt_path.write_text(json.dumps(receipt, indent=2), encoding='utf-8')
             status('Build tools ready - retained for future offline rebuilds')
     if args.tools_only: sys.exit(0)
+    # Online play (recipe/online.json): three small pinned source packages the game build links
+    # when present. Never fatal: without them (offline, a failed download) the game is built
+    # exactly as before, only without the Online rooms.
+    try:
+        online = json.loads((PACKAGE / 'recipe/online.json').read_text(encoding='utf-8'))
+        dest = DATA / 'online'; stamp = dest / 'online-ready.txt'; online_hash = sha256(PACKAGE / 'recipe/online.json') + ' whole'
+        # ' whole': 1.1 test builds unpacked these with the framework's filter, which kept only a
+        # few files, so the build quietly left online play out; such a folder is unpacked again.
+        if not (stamp.is_file() and stamp.read_text(encoding='utf-8') == online_hash):
+            cache = pathlib.Path(args.archive_cache).resolve() if args.archive_cache else DATA / 'downloads'
+            cache.mkdir(parents=True, exist_ok=True)
+            status('Getting the online play components')
+            partial = dest.with_name('online-' + uuid.uuid4().hex + '.partial')
+            for pkg in online['packages']:
+                extract_library(get_archive(pkg, cache), partial / pkg['dir'], pkg['prefix'])
+            if dest.exists(): shutil.rmtree('\\\\?\\' + str(dest) if os.name == 'nt' else dest)
+            os.replace(partial, dest); stamp.write_text(online_hash, encoding='utf-8')
+    except Exception as e:
+        status('Online play components unavailable (' + plain_reason(e) + '): building without online play')
     status('Compiling your native game from installed game data')
     command = [setup_report.plain_path(sys.executable) or sys.executable, HERE / 'install_game.py', '--data-root', BUILD, '--workspace', ws]
     if args.force_compile: command.append('--force-compile')

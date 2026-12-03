@@ -88,8 +88,10 @@ void psx_guest_cycle_scale_gate_open(int open);
 #define SH_MODULE_FIELD  9u
 #define SH_INTERVAL      0x0005FB21u   /* VSync interval byte */
 
+int sh_online_session(void);
 static int sh_mode = -1;   /* 1: 60 FPS, 0: original */
 static int sh_60(void) {
+    if (sh_online_session()) return 1;   /* online: every player's game runs the same timing */
     if (sh_mode < 0) {
         const char *e = getenv("SHAOLIN_FPS");
         sh_mode = !(e && (!strcmp(e, "original") || !strcmp(e, "50") || !strcmp(e, "0")));
@@ -198,7 +200,7 @@ void __wrap_func_8003F920(CPUState *cpu) {
  *   +0x2E endurance, +0x30 max endurance (cap 9999)               +0x34 player name (SJIS)
  * Values are held at every VBlank while a story is loaded (a name in the record). */
 #define SH_REC 0x00186F58u
-enum { SH_CH_VITALITY = 1, SH_CH_ENDURANCE = 2, SH_CH_MONEY = 4, SH_CH_STATS = 8 };
+enum { SH_CH_VITALITY = 1, SH_CH_ENDURANCE = 2, SH_CH_MONEY = 4, SH_CH_STATS = 8, SH_CH_ROSTER = 16 };
 static int sh_cheats = -1;
 static int sh_cheat_mask(void) {
     if (sh_cheats < 0) {
@@ -208,6 +210,7 @@ static int sh_cheat_mask(void) {
             if (strstr(e, "endurance")) sh_cheats |= SH_CH_ENDURANCE;
             if (strstr(e, "money")) sh_cheats |= SH_CH_MONEY;
             if (strstr(e, "stats")) sh_cheats |= SH_CH_STATS;
+            if (strstr(e, "roster")) sh_cheats |= SH_CH_ROSTER;
             fprintf(stdout, "shaolin: cheats %s\n", e); fflush(stdout);
         }
     }
@@ -215,9 +218,31 @@ static int sh_cheat_mask(void) {
 }
 static void sh_put16(uint32_t phys, uint16_t v) { memcpy(g_psx_ram + (phys & 0x1FFFFEu), &v, 2); }
 static uint16_t sh_get16(uint32_t phys) { uint16_t v; memcpy(&v, g_psx_ram + (phys & 0x1FFFFEu), 2); return v; }
+/* All characters (cheat "roster", and always in online play): the Player Select module (ID
+ * 0x12 at 0x801A13D8) keeps its roster at 0x801C2D08, 57 entries of 16 bytes: +0 character ID,
+ * +2 selectable (the cursor skips entries where it is 0), +12 name. The game marks the eight
+ * starting fighters selectable and the rest (Jun in each style, Alex and the 37 people met in
+ * the story, from Han Lao Tai to the masters and Machine Panda) as they are unlocked. Marked
+ * selectable at every VBlank while that module is resident, checked by its table's shape. */
+#define SH_ROSTER   0x001C2D08u
+#define SH_ROSTER_N 57u
+int psx_netplay_active(void);
+int sh_online_session(void) { return psx_netplay_active(); }   /* online: everyone has every character */
+extern int g_sh_camera_third;   /* sh_camera.c */
+static void sh_unlock_roster(void) {
+    uint32_t mod; memcpy(&mod, g_psx_ram + 0x1A13D8u, 4);
+    if (mod != 0x12u) return;
+    for (uint32_t i = 0; i < 20u; i++) if (sh_get16(SH_ROSTER + 16u * i) != i) return;   /* IDs 0..19 in order */
+    uint32_t name; memcpy(&name, g_psx_ram + SH_ROSTER + 16u * 6u + 12u, 4);
+    if ((name >> 21) != (0x80000000u >> 21) || memcmp(g_psx_ram + (name & 0x1FFFFFu), "Guang Long", 10)) return;
+    for (uint32_t i = 0; i < SH_ROSTER_N; i++) if (!sh_get16(SH_ROSTER + 16u * i + 2u)) sh_put16(SH_ROSTER + 16u * i + 2u, 1);
+}
+/* Achievements (sh_achievements.c): story ones need the story as the disc plays it. */
+int sh_story_cheats(void) { return !sh_online_session() && (sh_cheat_mask() & ~SH_CH_ROSTER) != 0; }
 static void sh_apply_cheats(void) {
-    int m = sh_cheat_mask();
-    if (!m || !g_psx_ram[SH_REC + 0x34]) return;            /* no story loaded */
+    int m = sh_online_session() ? SH_CH_ROSTER : sh_cheat_mask();   /* online: no cheats but every character */
+    if ((m & SH_CH_ROSTER) || sh_online_session()) sh_unlock_roster();
+    if (!(m & ~SH_CH_ROSTER) || !g_psx_ram[SH_REC + 0x34]) return;   /* no story loaded */
     if (m & SH_CH_STATS) {
         g_psx_ram[SH_REC + 0x01] = 99; g_psx_ram[SH_REC + 0x03] = 99;
         sh_put16(SH_REC + 0x28, 999); sh_put16(SH_REC + 0x2C, 999); sh_put16(SH_REC + 0x30, 999);
@@ -244,13 +269,21 @@ int fntrace_is_game_started(void);
 extern int g_turbo_loads_enabled;
 static int sh_fast_loading = -1;
 static int sh_fast(void) {
+    if (sh_online_session()) return 1;
     if (sh_fast_loading < 0) { const char *e = getenv("SHAOLIN_FAST_LOADING"); sh_fast_loading = !(e && !strcmp(e, "0")); }
     return sh_fast_loading;
 }
 int sh_fast_loading_on(void) { return sh_fast(); }
 static int sh_disc;
+/* The drive runs 2x faster during loads, not 8x: with the multitaps in the ports (the game's
+ * 3- to 8-player support, always connected), the game's pad driver reads all four pads of each
+ * tap in its interrupt handler, and with sectors arriving faster a data sector could come
+ * while it was still busy and be lost: at 8x a menu picture decoded from a lost sector ran past
+ * its buffer (crash entering VERSUS with one tap), at 4x with two taps the first load at boot
+ * never finished (1 Dec). 2x lost none; the loads stay short (they are mostly the turbo above). */
+#define SH_FAST_DISC 2
 void sh_set_fast_loading(int on) {
-    sh_fast_loading = on ? 1 : 0; sh_disc = on ? 8 : 1;
+    sh_fast_loading = on ? 1 : 0; sh_disc = on ? SH_FAST_DISC : 1;
     cdrom_set_game_speed(sh_disc); cdrom_set_speed(sh_disc);
     fprintf(stdout, "shaolin: fast loading %s (PC menu)\n", on ? "on" : "off"); fflush(stdout);
 }
@@ -260,11 +293,12 @@ static int sh_disc_ready;
 static void sh_apply_disc_speed(void) {
     if (!sh_disc_ready) {
         sh_disc_ready = 1;
-        const char *e = getenv("SHAOLIN_DISC_SPEED"); sh_disc = e ? atoi(e) : (sh_fast() ? 8 : 1);
+        const char *e = getenv("SHAOLIN_DISC_SPEED"); sh_disc = e ? atoi(e) : (sh_fast() ? SH_FAST_DISC : 1);
         if (sh_disc < 1 || sh_disc > 16) sh_disc = 1;
         cdrom_set_game_speed(sh_disc);
         fprintf(stdout, "shaolin: disc speed %dx\n", sh_disc); fflush(stdout);
     }
+    if (sh_online_session()) sh_disc = SH_FAST_DISC;   /* online: the same drive on every player's PC */
     /* Kept applied after the game starts (a restored snapshot carries its own speed). */
     if (sh_disc != 1 && fntrace_is_game_started()) cdrom_set_speed(sh_disc);
 }
@@ -273,11 +307,16 @@ static void sh_apply_disc_speed(void) {
  * RAM gates. */
 void __real_psx_guest_cycle_scale_vblank(void);
 void sh_hdart_vblank(void);   /* sh_hdart.c */
+void sh_ach_vblank(void);     /* sh_achievements.c */
+void sh_boss_vblank(void);    /* sh_bossstyle.c */
 void __wrap_psx_guest_cycle_scale_vblank(void) {
     sh_hdart_vblank();
     sh_apply_aspect();
     sh_apply_disc_speed();
     if (g_psx_ram) sh_apply_cheats();
+    sh_ach_vblank();
+    sh_boss_vblank();
+    if (sh_online_session()) g_sh_camera_third = 0;   /* online: the original camera (it moves villagers) */
     if (g_psx_ram) {
         int on = sh_60();
         if (SH_BATTLE_EVERY_VBLANK && on && sh_battle() && g_psx_ram[SH_INTERVAL] == 2u)

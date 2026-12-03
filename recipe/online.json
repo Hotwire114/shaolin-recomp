@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "about": "Online play: the shared launcher/lobby UI, the netplay transport and the rollback engine the runtime links when present. Pinned to the framework revision's era (13 Oct 2026). Downloaded by setup into <data>/online; a failed download only leaves online play out.",
+  "packages": [
+    {
+      "dir": "recomp-ui",
+      "file": "recomp-ui-310c855.zip",
+      "url": "https://codeload.github.com/RetroPortingToolKit/recomp-ui/zip/310c855dd2432acb61672d0c567dcd77bf528ac1",
+      "prefix": "recomp-ui-310c855dd2432acb61672d0c567dcd77bf528ac1/",
+      "size": 5062183,
+      "sha256": "bd9c2d724fab1d1beacc9c5a1ed9eec2933b491a14999d3315b6406a6686678e"
+    },
+    {
+      "dir": "recomp-net",
+      "file": "recomp-net-e530593.zip",
+      "url": "https://codeload.github.com/RetroPortingToolKit/recomp-net/zip/e53059306824edf4f0aec4aae5ae65151b18535f",
+      "prefix": "recomp-net-e53059306824edf4f0aec4aae5ae65151b18535f/",
+      "size": 617948,
+      "sha256": "b9e8880fd1e39905519ad5b30f921789d8f2cbdd0c9b2d8676d7082c8b898c13"
+    },
+    {
+      "dir": "retcomm-rbengine",
+      "file": "rbengine-2a03e73.zip",
+      "url": "https://codeload.github.com/RetroPortingToolKit/rbengine/zip/2a03e73693acee0fb78076ea058642c931bef12e",
+      "prefix": "rbengine-2a03e73693acee0fb78076ea058642c931bef12e/",
+      "size": 12324,
+      "sha256": "3879eee1ab04bd3d36d164779acea68d0fd6eefc904c4a8d393ae41464b80e82"
+    }
+  ]
+}

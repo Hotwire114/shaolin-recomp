@@ -20,8 +20,8 @@ import setup_report
 EXE_NAME = 'SLES_016.58'
 EXE_HASH = '00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b'
 FRAMEWORK_REVISION = '7b3b1ea2869721d9d1fe546778952db3820c077d'
-BUILD_ID = 'sh-pc-1.18'   # bump with any change that needs every player's game rebuilt
-SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c']
+BUILD_ID = 'sh-pc-1.24'   # bump with any change that needs every player's game rebuilt
+SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c', 'sh_achievements.c', 'sh_achievements.h', 'sh_bossstyle.c', 'sh_boss_art.h']
 
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--data-root', type=pathlib.Path, required=True)
@@ -189,6 +189,45 @@ renderer="opengl"
     source = store / 'runtime-project'; source.mkdir(exist_ok=True)
     shutil.copy2(package / 'source/runtime-CMakeLists.txt', source / 'CMakeLists.txt')
     for name in SOURCES: shutil.copy2(package / 'source' / name, source / name)
+    # Online play: the pinned packages setup unpacked (runtime-CMakeLists.txt links them when all
+    # three are there). A stale copy from an earlier build is replaced, a missing one removed.
+    for name in ('recomp-ui', 'recomp-net', 'retcomm-rbengine'):
+        target = source / name
+        if target.exists(): shutil.rmtree('\\\\?\\' + str(target) if os.name == 'nt' else target)
+        if (store / 'online' / name).is_dir() and (store / 'online' / 'online-ready.txt').is_file():
+            shutil.copytree(store / 'online' / name, target)
+    # The online rooms screen in Shaolin's colours: recomp-ui has only built-in console themes, so
+    # source/sh_lobby_theme.h goes into this build's copy of its theme header and the PlayStation
+    # theme name returns it. A recomp-ui pin without the expected text keeps its own look.
+    theme_h = source / 'recomp-ui/src/common/launcher_theme.h'
+    if theme_h.is_file():
+        anchor = 'static inline LauncherTheme launcher_theme_by_name(const char* name) {'
+        text = theme_h.read_text(encoding='utf-8')
+        if text.count(anchor) == 1:
+            ours = (package / 'source/sh_lobby_theme.h').read_text(encoding='utf-8')
+            pick = ("\n    if (name && (name[0] == 'p' || name[0] == 'P') && (name[1] == 's' || name[1] == 'S'))"
+                    "\n        return launcher_theme_shaolin();   /* Shaolin Recomp */")
+            theme_h.write_text(text.replace(anchor, ours + '\n' + anchor + pick), encoding='utf-8')
+        else: say('recomp-ui theme header changed: the online screen keeps its own colours')
+    # recomp-ui leaves a few colours at ImGui's grey-blue defaults (dialog title bars, table
+    # headers and rules, the dimming behind a dialog); take them from the theme as well.
+    style_cpp = source / 'recomp-ui/src/common/backends/imgui/launcher_imgui.cpp'
+    if style_cpp.is_file():
+        anchor = '    style.Colors[ImGuiCol_ScrollbarGrabHovered] = col(th.control_hovered);\n'
+        text = style_cpp.read_text(encoding='utf-8')
+        if text.count(anchor) == 1:
+            extra = ('    /* Shaolin Recomp: the rest of the palette from the theme too */\n'
+                     '    style.Colors[ImGuiCol_TitleBg]           = col(th.panel);\n'
+                     '    style.Colors[ImGuiCol_TitleBgActive]     = col(th.control);\n'
+                     '    style.Colors[ImGuiCol_TitleBgCollapsed]  = col(th.panel);\n'
+                     '    style.Colors[ImGuiCol_TableHeaderBg]     = col(th.control);\n'
+                     '    style.Colors[ImGuiCol_TableBorderStrong] = col(th.border);\n'
+                     '    style.Colors[ImGuiCol_TableBorderLight]  = ImVec4(th.border.r, th.border.g, th.border.b, 0.45f);\n'
+                     '    style.Colors[ImGuiCol_ModalWindowDimBg]  = ImVec4(th.background.r, th.background.g, th.background.b, 0.62f);\n'
+                     '    style.Colors[ImGuiCol_SliderGrab]        = col(th.accent);\n'
+                     '    style.Colors[ImGuiCol_SliderGrabActive]  = col(th.accent_dim);\n')
+            style_cpp.write_text(text.replace(anchor, anchor + extra), encoding='utf-8')
+        else: say('recomp-ui style code changed: dialog title bars keep their default colours')
 
     def build_game(build, runtime, lo, hi, label):
         configure = [toolbin / ('cmake' + X), '--fresh', '-S', source, '-B', build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
@@ -209,6 +248,13 @@ renderer="opengl"
         run([PYTHON, framework / 'tools/release_stage.py', 'stage-execution', '--binary', runtime / built.name,
              '--manifest', required(build / 'ShaolinNative.execution.json')], env=env)
         if (build / 'bios').exists(): shutil.copytree(build / 'bios', runtime / 'bios', dirs_exist_ok=True)
+        # The online rooms screen loads its fonts and pictures from assets\ beside the exe; recomp-ui
+        # stages them in the build folder only. Without them it falls back to a bitmap font.
+        if (build / 'assets').is_dir():
+            if (runtime / 'assets').exists(): shutil.rmtree(runtime / 'assets')
+            shutil.copytree(build / 'assets', runtime / 'assets')
+            if (runtime / 'assets/img/brand_psx.tga').is_file():   # the corner emblem: Shaolin's, not the console's
+                shutil.copy2(package / 'source/sh_lobby_brand.tga', runtime / 'assets/img/brand_psx.tga')
         queue = [runtime / built.name]; seen = set()
         while queue:
             for name in pe_dependencies(queue.pop()):
@@ -225,6 +271,9 @@ renderer="opengl"
     receipt = {'schema': 1, 'created': time.strftime('%Y-%m-%d %H:%M:%S'), 'game_executable_sha256': EXE_HASH,
                'installed_disc_sha256': image_hash, 'runtime_sha256': digest(runtime / built.name),
                'framework_revision': FRAMEWORK_REVISION, 'build_id': BUILD_ID, 'overlay_modules': count,
+               # the files runtime-CMakeLists.txt checks before it links online play
+               'online': all((source / f).is_file() for f in ('recomp-ui/recomp_ui.cmake', 'recomp-net/CMakeLists.txt',
+                                                             'retcomm-rbengine/include/retcomm_rbengine/snap_ring.h')),
                'original_disc_required_again': False, 'distributed_game_data_or_backend': False}
     (store / 'local-build.json').write_text(json.dumps(receipt, indent=2) + '\n')
     status('Local game installation is ready. Return to the launcher and select Play.', 100)

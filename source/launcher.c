@@ -3,17 +3,21 @@
  * fret bands, stone plaque) is drawn by code below; the project logo (logo.png, resource 2) is
  * the only picture. The native game is a private build made on the player's PC from their disc.
  *
- * Pages: Find your game (until a disc validates) -> setup progress -> Main (Play, Options,
- * Game installation, Quit). Keyboard, mouse and XInput controllers all drive it.
+ * Pages: Find your game / Install folder (until a disc validates) -> setup progress -> Main (Play,
+ * Online, Options, Controls, Cheats, Achievements, Game installation, Quit). Keyboard, mouse and XInput controllers all drive it.
  *
  * Switches: --render-preview <page> <out.bmp>  draws one page to a file and exits (tests);
- *           --data-root <dir>                    another game folder;
+ *           --data-root <dir>                    another game folder (for this run; Install folder keeps one);
+ *           --test-move <from> <to> [copy]       the Game folder move without a window (tests);
+ *           SH_TEST_PICK=<dir> (environment)     the folder the folder picker would return (tests);
  *           --play                               start the game at once;
  *           --setup                              first-time setup for a folder holding the disc (tests). */
 #define COBJMACROS
 #define _WIN32_WINNT 0x0A00
 #define WINVER 0x0A00
 #include "disc_reader.h"
+#include <time.h>
+#include <wctype.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -25,20 +29,21 @@
 #include "report_zip.h"
 #include <wincodec.h>
 
-#define SH_VERSION "1.0.0"
+#define SH_VERSION "1.1.0"
 #define APP_TITLE L"Way of the Fist — Shaolin native recomp"
 #define EXE_HASH "00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b"
 
 /* ---- State --------------------------------------------------------------- */
 static wchar_t appdir[32768], store[32768], ini[32768];
 static HWND mainwindow;
-enum { P_IMPORT, P_SETUP, P_MAIN, P_OPTIONS, P_INSTALL, P_CHEATS, P_CONTROLS, P_COUNT };
+enum { P_IMPORT, P_SETUP, P_MAIN, P_OPTIONS, P_INSTALL, P_CHEATS, P_CONTROLS, P_ACH, P_COUNT };
 static int page, sel, installed, disc_present;
 static volatile LONG busy;          /* 1 copying the disc, 2 setup/build running */
 static HANDLE worker, game_process;
 static int build_percent = -1;
 static wchar_t status_text[512] = L"";
 static DWORD status_tick;
+static unsigned notice_serial;   /* key/click clear the message line only when their action showed none */
 
 /* Options (launcher.ini [options]) */
 static int opt_fps = 0;          /* 0: 60 Hz, 1: original (PAL 50 Hz) */
@@ -53,14 +58,16 @@ static int opt_hud = 1;         /* HD HUD and text */
 static int opt_camera = 0;      /* story fields: 0 top-down, 1 third person; the game asks on NEW GAME / CONTINUE and saves it here */
 static int opt_shadow = 1;      /* smooth shadow edges (story and fights) */
 static int opt_mouse = 1;       /* mouse in the game's menus */
+static int opt_ach_popups = 1;  /* the game's achievement card (SHAOLIN_ACH_POPUPS) */
 static int opt_keys = 0;        /* keyboard: 0 PC layout, 1 classic (runtime default), 2 custom (keybinds.ini left alone) */
 static const wchar_t *keys_names[] = {L"PC (WASD)", L"Classic (arrows)", L"Custom"};
 /* Cheats (launcher.ini [cheats]); the game reads SHAOLIN_CHEATS (shaolin_pc.c). */
-enum { CH_VITALITY, CH_ENDURANCE, CH_MONEY, CH_STATS, CH_COUNT };
+enum { CH_VITALITY, CH_ENDURANCE, CH_MONEY, CH_STATS, CH_ROSTER, CH_COUNT };
 static int cheat[CH_COUNT];
-static const wchar_t *cheat_keys[CH_COUNT] = {L"unlimited_vitality", L"unlimited_endurance", L"max_money", L"max_stats"};
-static const wchar_t *cheat_names[CH_COUNT] = {L"Unlimited vitality", L"Unlimited endurance", L"Max money", L"Max level and stats"};
-static const char *cheat_tokens[CH_COUNT] = {"vitality", "endurance", "money", "stats"};
+static int play_online;   /* write_game_config: online play has one timing for everybody */
+static const wchar_t *cheat_keys[CH_COUNT] = {L"unlimited_vitality", L"unlimited_endurance", L"max_money", L"max_stats", L"all_characters"};
+static const wchar_t *cheat_names[CH_COUNT] = {L"Unlimited vitality", L"Unlimited endurance", L"Max money", L"Max level and stats", L"All characters in Versus"};
+static const char *cheat_tokens[CH_COUNT] = {"vitality", "endurance", "money", "stats", "roster"};
 static int game_crashed;
 static const wchar_t *fps_names[] = {L"60 Hz", L"Original (50 Hz)"};
 static const wchar_t *res_names[] = {L"Native", L"720p", L"1080p", L"1440p", L"4K"};
@@ -76,7 +83,7 @@ static const char *aa_values[] = {"off", "fxaa", "fxaa_hq"};
 static void join(wchar_t *d, const wchar_t *a, const wchar_t *b) { swprintf(d, 32768, L"%ls\\%ls", a, b); }
 static int exists(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
 static void ensure(const wchar_t *p) { SHCreateDirectoryExW(NULL, p, NULL); }
-static void notice(const wchar_t *t) { wcsncpy(status_text, t, 511); status_text[511] = 0; status_tick = GetTickCount() | 1; if (mainwindow) InvalidateRect(mainwindow, NULL, FALSE); }
+static void notice(const wchar_t *t) { wcsncpy(status_text, t, 511); status_text[511] = 0; status_tick = GetTickCount() | 1; notice_serial++; if (mainwindow) InvalidateRect(mainwindow, NULL, FALSE); }
 
 static void load_settings(void) {
     opt_fps = GetPrivateProfileIntW(L"options", L"frame_rate", 0, ini) == 1; /* an old 2 ("60 Hz") is now 0 */
@@ -91,6 +98,7 @@ static void load_settings(void) {
     opt_camera = GetPrivateProfileIntW(L"options", L"camera", 0, ini) ? 1 : 0;
     opt_shadow = GetPrivateProfileIntW(L"options", L"smooth_shadows", 1, ini) ? 1 : 0;
     opt_mouse = GetPrivateProfileIntW(L"options", L"mouse", 1, ini) ? 1 : 0;
+    opt_ach_popups = GetPrivateProfileIntW(L"options", L"achievement_popups", 1, ini) ? 1 : 0;
     opt_keys = GetPrivateProfileIntW(L"options", L"keyboard", 0, ini) % 3;
     for (int i = 0; i < CH_COUNT; i++) cheat[i] = GetPrivateProfileIntW(L"cheats", cheat_keys[i], 0, ini) ? 1 : 0;
 }
@@ -100,7 +108,7 @@ static void save_settings(void) {
     W_(L"frame_rate", opt_fps) W_(L"resolution", opt_res) W_(L"window", opt_window)
     W_(L"filter", opt_filter) W_(L"antialiasing", opt_aa) W_(L"vsync", opt_vsync) W_(L"aspect", opt_aspect) W_(L"fast_loading", opt_fast_loading)
     W_(L"hud_upscale", opt_hud) W_(L"smooth_shadows", opt_shadow)
-    W_(L"mouse", opt_mouse) W_(L"keyboard", opt_keys)
+    W_(L"mouse", opt_mouse) W_(L"keyboard", opt_keys) W_(L"achievement_popups", opt_ach_popups)
 #undef W_
     for (int i = 0; i < CH_COUNT; i++) WritePrivateProfileStringW(L"cheats", cheat_keys[i], cheat[i] ? L"1" : L"0", ini);
 }
@@ -221,7 +229,8 @@ static void remove_tree(const wchar_t *in) {
     wchar_t dir[32768]; if (wcsncmp(in, L"\\\\?\\", 4)) swprintf(dir, 32768, L"\\\\?\\%ls", in); else wcscpy(dir, in);
     WIN32_FIND_DATAW d; wchar_t pat[32768], p[32768]; swprintf(pat, 32768, L"%ls\\*", dir); HANDLE h = FindFirstFileW(pat, &d);
     if (h != INVALID_HANDLE_VALUE) { do { if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue; join(p, dir, d.cFileName);
-        if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p); else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); } } while (FindNextFileW(h, &d)); FindClose(h); }
+        if (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) { if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) RemoveDirectoryW(p); else DeleteFileW(p); }   /* a link: never follow it */
+        else if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p); else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); } } while (FindNextFileW(h, &d)); FindClose(h); }
     RemoveDirectoryW(dir);
 }
 static unsigned __stdcall setup_worker(void *arg) {
@@ -291,6 +300,173 @@ static void find_game(void) {
     worker = (HANDLE)t; busy = 1; build_percent = 0; page = P_SETUP; notice(L"Disc verified: Shaolin (Europe). Copying it into your game folder...");
 }
 
+/* ---- Game folder: where the game is installed (about 6 GB) ------------------------------------
+ * %LOCALAPPDATA%\ShaolinRecomp unless the player picks another folder or drive: Install folder on
+ * the first page, Game folder under Game installation. The choice is kept in the registry
+ * (HKCU\Software\ShaolinRecomp, GameFolder), not in a file, so nothing has to stay in AppData.
+ * A folder that already holds an installation is simply used. An installed game is copied to the
+ * new folder (saves, settings and build tools included), the copy is pointed at, and only then is
+ * the old folder removed, so stopping half way leaves the game where it was. */
+#define REG_KEY L"Software\\ShaolinRecomp"
+static wchar_t default_store[32768], move_from[32768], move_to[32768];
+static int store_missing, move_created, move_test;   /* move_test: --test-move leaves the registry alone */   /* the chosen folder's drive isn't there (an unplugged USB drive) */
+static int read_folder_choice(wchar_t *out) {
+    DWORD n = 32768 * sizeof(wchar_t);
+    return RegGetValueW(HKEY_CURRENT_USER, REG_KEY, L"GameFolder", RRF_RT_REG_SZ, NULL, out, &n) == ERROR_SUCCESS && out[0];
+}
+static void save_folder_choice(const wchar_t *p) {
+    HKEY k; if (RegCreateKeyExW(HKEY_CURRENT_USER, REG_KEY, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL) != ERROR_SUCCESS) return;
+    if (!_wcsicmp(p, default_store)) RegDeleteValueW(k, L"GameFolder");
+    else RegSetValueExW(k, L"GameFolder", 0, REG_SZ, (const BYTE *)p, (DWORD)((wcslen(p) + 1) * sizeof(wchar_t)));
+    RegCloseKey(k);
+}
+static int is_dir(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
+/* \\?\ form, so the build tools' deep folders (past 260 characters) copy and delete too. */
+static void long_form(wchar_t *out, const wchar_t *p) {
+    if (!wcsncmp(p, L"\\\\?\\", 4)) wcscpy(out, p);
+    else if (!wcsncmp(p, L"\\\\", 2)) swprintf(out, 32768, L"\\\\?\\UNC\\%ls", p + 2);
+    else swprintf(out, 32768, L"\\\\?\\%ls", p);
+}
+static int inside(const wchar_t *child, const wchar_t *parent) {
+    size_t n = wcslen(parent); return !_wcsnicmp(child, parent, n) && (child[n] == L'\\' || (n && parent[n - 1] == L'\\'));
+}
+static int holds_install(const wchar_t *d) {
+    wchar_t p[32768]; join(p, d, L"game-disc.bin"); if (exists(p)) return 1;
+    join(p, d, L"local-build.json"); if (exists(p)) return 1;
+    join(p, d, L"toolkits"); if (is_dir(p)) return 1;
+    join(p, d, L"downloads"); return is_dir(p);
+}
+static void store_changed(void) {
+    join(ini, store, L"launcher.ini"); load_settings(); refresh_install_state(); store_missing = 0;
+    page = installed ? P_MAIN : disc_present ? P_INSTALL : P_IMPORT; sel = 0;
+}
+static int pick_folder(wchar_t *out) {
+    IFileOpenDialog *d = NULL; int ok = 0;
+    const wchar_t *test = _wgetenv(L"SH_TEST_PICK");   /* tests: the folder the dialog would return */
+    if (test && *test) { wcsncpy(out, test, 32767); out[32767] = 0; return 1; }
+    if (FAILED(CoCreateInstance(&CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER, &IID_IFileOpenDialog, (void **)&d))) return 0;
+    DWORD o = 0; IFileOpenDialog_GetOptions(d, &o); IFileOpenDialog_SetOptions(d, o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+    IFileOpenDialog_SetTitle(d, L"Choose where to install Shaolin Recomp (about 6 GB)");
+    IFileOpenDialog_SetOkButtonLabel(d, L"Install here");
+    wchar_t start[32768]; wcscpy(start, store); PathRemoveFileSpecW(start); IShellItem *si = NULL;
+    if (is_dir(start) && SUCCEEDED(SHCreateItemFromParsingName(start, NULL, &IID_IShellItem, (void **)&si))) { IFileOpenDialog_SetFolder(d, si); IShellItem_Release(si); }
+    if (SUCCEEDED(IFileOpenDialog_Show(d, mainwindow))) {
+        IShellItem *it = NULL; PWSTR p = NULL;
+        if (SUCCEEDED(IFileOpenDialog_GetResult(d, &it)) && SUCCEEDED(IShellItem_GetDisplayName(it, SIGDN_FILESYSPATH, &p))) { wcsncpy(out, p, 32767); out[32767] = 0; ok = 1; }
+        if (p) CoTaskMemFree(p); if (it) IShellItem_Release(it);
+    }
+    IFileOpenDialog_Release(d); return ok;
+}
+static ULONGLONG tree_size(const wchar_t *dir) {
+    wchar_t p[32768]; join(p, dir, L"*"); WIN32_FIND_DATAW d; HANDLE h = FindFirstFileW(p, &d); ULONGLONG n = 0;
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    do { if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..") || (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        join(p, dir, d.cFileName);
+        n += (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ? tree_size(p) : ((ULONGLONG)d.nFileSizeHigh << 32 | d.nFileSizeLow);
+    } while (FindNextFileW(h, &d));
+    FindClose(h); return n;
+}
+static ULONGLONG move_total, move_done;
+static DWORD CALLBACK move_progress(LARGE_INTEGER total, LARGE_INTEGER done, LARGE_INTEGER a, LARGE_INTEGER b, DWORD c, DWORD d, HANDLE e, HANDLE f, LPVOID g) {
+    (void)total; (void)a; (void)b; (void)c; (void)d; (void)e; (void)f; (void)g;
+    if (move_total) build_percent = (int)((move_done + (ULONGLONG)done.QuadPart) * 99 / move_total);
+    return PROGRESS_CONTINUE;
+}
+static int copy_tree(const wchar_t *src, const wchar_t *dst) {
+    wchar_t p[32768], q[32768]; join(p, src, L"*"); WIN32_FIND_DATAW d;
+    if (!CreateDirectoryW(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    HANDLE h = FindFirstFileW(p, &d); if (h == INVALID_HANDLE_VALUE) return 0;   /* even an empty folder lists "." */
+    int ok = 1;
+    do { if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..") || (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        join(p, src, d.cFileName); join(q, dst, d.cFileName);
+        if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ok = copy_tree(p, q);
+        else { ok = CopyFileExW(p, q, move_progress, NULL, NULL, 0); move_done += (ULONGLONG)d.nFileSizeHigh << 32 | d.nFileSizeLow; }
+    } while (ok && FindNextFileW(h, &d));
+    FindClose(h); return ok;
+}
+/* runtime\overlay_toolchain\compiler.txt names the build tools' clang by its full path. */
+static void repoint_compiler(const wchar_t *from, const wchar_t *to) {
+    wchar_t p[32768]; join(p, to, L"runtime\\overlay_toolchain\\compiler.txt");
+    char a[4 * 32768], b[4 * 32768], text[8192] = {0}; FILE *f = _wfopen(p, L"rb"); if (!f) return;
+    fread(text, 1, sizeof text - 1, f); fclose(f);
+    WideCharToMultiByte(CP_UTF8, 0, from, -1, a, sizeof a, NULL, NULL); WideCharToMultiByte(CP_UTF8, 0, to, -1, b, sizeof b, NULL, NULL);
+    size_t n = strlen(a); if (_strnicmp(text, a, n)) return;
+    if (!(f = _wfopen(p, L"wb"))) return; fputs(b, f); fputs(text + n, f); fclose(f);
+}
+static unsigned __stdcall move_worker(void *arg) {
+    wchar_t from[32768], to[32768]; long_form(from, move_from); long_form(to, move_to);
+    /* Same drive: one rename. Otherwise (or if something holds a file open): copy, then delete.
+     * arg non-NULL (the --test-move switch): always copy. */
+    int same = !arg && PathGetDriveNumberW(move_from) >= 0 && PathGetDriveNumberW(move_from) == PathGetDriveNumberW(move_to);
+    if (same) { RemoveDirectoryW(to); if (MoveFileW(from, to)) { build_percent = 99; repoint_compiler(move_from, move_to); if (!move_test) save_folder_choice(move_to); return 0; } }
+    move_total = tree_size(from) + 1; move_done = 0;
+    if (!copy_tree(from, to)) { remove_tree(to); if (!move_created) CreateDirectoryW(to, NULL); return 1; }
+    repoint_compiler(move_from, move_to); if (!move_test) save_folder_choice(move_to);
+    remove_tree(from); return 0;
+}
+static int ascii_usable(const wchar_t *p) {
+    int plain = 1; for (const wchar_t *c = p; *c; c++) if (*c > 127) plain = 0;
+    if (plain) return 1;
+    wchar_t s[32768]; if (!GetShortPathNameW(p, s, 32768)) return 0;
+    for (const wchar_t *c = s; *c; c++) if (*c > 127) return 0;
+    return 1;
+}
+static void choose_folder(void) {
+    if (busy) { notice(L"Wait until the current step has finished."); return; }
+    if (game_process) { notice(L"Close the game first."); return; }
+    wchar_t f[32768], target[32768];
+    if (!pick_folder(f)) return;
+    PathRemoveBackslashW(f);
+    /* An installation already there is used as it is; an empty folder (one made in the dialog)
+     * is used directly; any other folder gets a ShaolinRecomp folder of its own. */
+    if (holds_install(f) || (PathIsDirectoryEmptyW(f) && _wcsicmp(f, appdir) && !PathIsRootW(f))) wcscpy(target, f);
+    else join(target, f, L"ShaolinRecomp");
+    if (!_wcsicmp(target, appdir)) join(target, appdir, L"game");
+    if (!_wcsicmp(target, store)) { notice(L"Your game is already in that folder."); return; }
+    if (inside(target, store)) { notice(L"That folder is inside your current game folder. Pick one outside it."); return; }
+    wchar_t root[MAX_PATH]; wcsncpy(root, f, 3); root[3] = 0; UINT type = GetDriveTypeW(f[1] == L':' ? root : NULL);
+    if (!wcsncmp(f, L"\\\\", 2) || type == DRIVE_REMOTE) { notice(L"Network folders can't hold the game: the build tools need a drive on this PC."); return; }
+    if (type == DRIVE_CDROM) { notice(L"Pick a folder on a drive the game can write to."); return; }
+    if (holds_install(target)) {   /* use an existing installation, e.g. after reinstalling Windows */
+        wcscpy(store, target); save_folder_choice(store); store_changed();
+        wchar_t m[600]; swprintf(m, 600, L"Using the Shaolin Recomp installation in %ls.", store); notice(m); return;
+    }
+    int created = !is_dir(target); ensure(target);
+    wchar_t test[32768]; join(test, target, L"write-test.tmp"); FILE *t = _wfopen(test, L"wb");
+    if (!t) { if (created) RemoveDirectoryW(target); notice(L"That folder can't be written to. Pick another one."); return; }
+    fclose(t); DeleteFileW(test);
+    if (!ascii_usable(target)) {
+        if (created) RemoveDirectoryW(target);
+        notice(L"The build tools can't use a folder path with non-English letters on this drive. Pick a folder like D:\\Games."); return;
+    }
+    int moving = holds_install(store) && !store_missing;
+    ULONGLONG need = moving ? tree_size(store) + (200ull << 20) : (6ull << 30); ULARGE_INTEGER freeb;
+    if (GetDiskFreeSpaceExW(target, &freeb, NULL, NULL) && freeb.QuadPart < need) {
+        if (created) RemoveDirectoryW(target);
+        wchar_t m[300]; swprintf(m, 300, L"Not enough space on that drive: %.1f GB free, about %.1f GB needed.", freeb.QuadPart / 1073741824.0, need / 1073741824.0); notice(m); return;
+    }
+    if (!moving) {   /* nothing installed yet: start using the new folder, keeping the launcher's settings */
+        wchar_t a[32768], b[32768]; join(a, store, L"launcher.ini"); join(b, target, L"launcher.ini");
+        if (exists(a)) CopyFileW(a, b, TRUE);
+        if (!store_missing && !inside(appdir, store)) {   /* tidy the old folder if only the launcher's small files are in it */
+            static const wchar_t *small[] = {L"launcher.ini", L"update.log", L"setup.log", L"build-status.txt"};
+            for (int i = 0; i < 4; i++) { join(a, store, small[i]); DeleteFileW(a); }
+            RemoveDirectoryW(store);
+        }
+        wcscpy(store, target); save_folder_choice(store); store_changed();
+        wchar_t m[600]; swprintf(m, 600, L"The game will be installed in %ls.", store); notice(m); return;
+    }
+    if (inside(appdir, store)) { if (created) RemoveDirectoryW(target); notice(L"The launcher itself is inside the game folder, so it can't be moved from here."); return; }
+    wchar_t q[1200]; swprintf(q, 1200, L"Move your game to %ls?\n\nYour saves, settings and build tools go with it (%.1f GB). This can take a few minutes; the old folder is removed once the copy is complete.",
+                             target, (need - (200ull << 20)) / 1073741824.0);
+    if (MessageBoxW(mainwindow, q, APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) { if (created) RemoveDirectoryW(target); return; }
+    wcscpy(move_from, store); wcscpy(move_to, target); move_created = created;
+    uintptr_t th = _beginthreadex(NULL, 0, move_worker, NULL, 0, NULL);
+    if (!th) { notice(L"The move could not start."); return; }
+    worker = (HANDLE)th; busy = 3; build_percent = 0; page = P_SETUP; sel = 0;
+    notice(L"Moving your game. Keep this window open.");
+}
+
 /* ---- Play ----------------------------------------------------------------- */
 static void toml_path(FILE *f, const wchar_t *p) {
     char out[4 * 32768]; WideCharToMultiByte(CP_UTF8, 0, p, -1, out, sizeof out, NULL, NULL);
@@ -329,7 +505,7 @@ static int write_game_config(wchar_t *out) {
     join(out, store, L"game.toml"); join(exe, store, L"inputs\\SLES_016.58"); join(cue, store, L"installed-disc.cue");
     runtime_dir(runtime); join(saves, store, L"saves"); ensure(saves);
     FILE *f = _wfopen(out, L"wb"); if (!f) return 0;
-    fputs("[game]\nname=\"Shaolin\"\nid=\"SLES-01658\"\nplayers=2\nexe=", f); toml_path(f, exe); fputs("\ndisc=", f); toml_path(f, cue);
+    fputs("[game]\nname=\"Shaolin\"\nid=\"SLES-01658\"\nplayers=8\nexe=", f); toml_path(f, exe); fputs("\ndisc=", f); toml_path(f, cue);
     fputs("\nload_address=\"0x80010000\"\nentry_pc=\"0x80051648\"\ntext_size=\"0x58800\"\nstack_base=\"0x801FFFF0\"\n", f);
     /* The runtime requires [recompiler]; its background compiler uses the same seeds and output. */
     wchar_t seeds[32768], gen[32768]; join(seeds, store, L"compile\\seeds.txt"); join(gen, store, L"compile\\framework-generated");
@@ -343,7 +519,7 @@ static int write_game_config(wchar_t *out) {
     /* The runtime's image-based frame generation is not used: its made-up pictures looked odd. */
     fputs("frame_generation=false\n", f);
     /* 60 Hz: battles get extra CPU time per frame (the plugin opens the gate in battles only). */
-    if (opt_fps != 1) fputs("[timing]\nguest_cycle_scale=5\nguest_cycle_scale_gated=true\n", f);
+    if (opt_fps != 1 || play_online) fputs("[timing]\nguest_cycle_scale=5\nguest_cycle_scale_gated=true\n", f);
     /* Widescreen pieces are inert at 4:3; the culling key must match the build's. Gameplay
      * frames (widened) are those of the battle (module ID 4) and field (9) modules resident
      * at 0x801A13D8; title, menus, loading cards and movies stay 4:3. gte_game_mode: without
@@ -353,17 +529,38 @@ static int write_game_config(wchar_t *out) {
           "gameplay_state_addr=\"0x801A13D8\"\ngameplay_state_values=[\"0x4\",\"0x9\"]\n"
           "[widescreen.cull]\nauto_screen_x=true\n", f);
     /* Controllers: player 1 takes the first one connected (the game adds the keyboard on top,
-     * shaolin_pc's pad hook), player 2 the second. With none, player 1 is the keyboard. */
-    { const int pads = connected_pads();
-      if (pads) fprintf(f, "[controller]\np1_device=\"gamepad\"\n%s", pads > 1 ? "p2_device=\"gamepad\"\n" : ""); }
+     * shaolin_pc's pad hook), player 2 the second, and so on. With none, player 1 is the
+     * keyboard. Players 3 to 8 use the game's own multiplayer support, two multitaps (SCPH-1070,
+     * players 1-4 and 5-8) as on the PlayStation; the game reads slot A of the first tap as
+     * player 1, so one or two controllers play exactly as with plain pads. */
+    const int pads = connected_pads();
+    /* multitap_analog off: pads on a multitap answer as plain digital pads, as real ones do; the
+     * runtime's DualShock-on-tap option put the game's pad driver into config mode, where it
+     * stopped reading buttons. */
+    fputs("[controller]\nmultitap=true\nmultitap_analog=false\n", f);
+    if (pads) fprintf(f, "p1_device=\"gamepad\"\n%s", pads > 1 ? "p2_device=\"gamepad\"\n" : "");
     fclose(f);
-    /* Window mode lives in the runtime's own settings.toml ([video] fullscreen 0/1/2). */
+    /* Window mode lives in the runtime's own settings.toml ([video] fullscreen 0/1/2), and so do
+     * players 3 to 5 (the game config above only names players 1 and 2). */
     join(settings, runtime, L"settings.toml");
-    f = _wfopen(settings, L"wb"); if (f) { fprintf(f, "[video]\nfullscreen = %d\n", opt_window); fclose(f); }
+    f = _wfopen(settings, L"wb");
+    if (f) {
+        fprintf(f, "[video]\nfullscreen = %d\n", opt_window);
+        fputs("[controller]\nmultitap_analog = false\n", f);   /* also what online rooms start with */
+        for (int i = 3; i <= pads; i++) fprintf(f, "p%d_device = \"gamepad\"\n", i);
+        fclose(f);
+    }
     write_keybinds(runtime, 0);
     return 1;
 }
-static void play(void) {
+/* The build includes online play when setup could fetch its components (install_game.py). */
+static int online_built(void) {
+    wchar_t p[32768]; join(p, store, L"local-build.json"); FILE *f = _wfopen(p, L"rb"); if (!f) return 0;
+    char b[4096]; size_t n = fread(b, 1, sizeof b - 1, f); fclose(f); b[n] = 0; return strstr(b, "\"online\": true") != NULL;
+}
+static void play(int online) {
+    if (online && !online_built()) { notice(L"Online play isn't in your game yet: choose Game installation > Rebuild game (needs the internet once)."); return; }
+    play_online = online;
     if (game_process) { DWORD c; if (GetExitCodeProcess(game_process, &c) && c == STILL_ACTIVE) { notice(L"Shaolin is already running."); return; } CloseHandle(game_process); game_process = NULL; }
     wchar_t cfg[32768], exe[32768], runtime[32768], cmd[65536]; runtime_dir(runtime); join(exe, runtime, L"ShaolinNative.exe");
     if (!exists(exe)) { notice(L"Your native game isn't built yet: choose Game installation > Rebuild game."); return; }
@@ -375,10 +572,22 @@ static void play(void) {
     SetEnvironmentVariableW(L"SHAOLIN_CAMERA", opt_camera ? L"third" : L"original");
     SetEnvironmentVariableW(L"SHAOLIN_SHADOWS", opt_shadow ? L"smooth" : L"original");
     SetEnvironmentVariableW(L"SHAOLIN_MOUSE", opt_mouse ? L"1" : L"0");
+    SetEnvironmentVariableW(L"SHAOLIN_ACH_POPUPS", opt_ach_popups ? L"1" : L"0");
     wchar_t asp[16]; MultiByteToWideChar(CP_UTF8, 0, aspect_values[opt_aspect], -1, asp, 16); SetEnvironmentVariableW(L"SHAOLIN_ASPECT", asp);
     char ch[128] = ""; for (int i = 0; i < CH_COUNT; i++) if (cheat[i]) { if (ch[0]) strcat(ch, ","); strcat(ch, cheat_tokens[i]); }
     wchar_t wch[128]; MultiByteToWideChar(CP_UTF8, 0, ch, -1, wch, 128); SetEnvironmentVariableW(L"SHAOLIN_CHEATS", ch[0] ? wch : NULL);
-    swprintf(cmd, 65536, L"\"%ls\" --game \"%ls\"", exe, cfg);
+    /* Online: every player's game must run alike, so the settings that change the game itself
+     * are fixed (the game enforces the same once the session starts): 60 Hz timing, fast loading,
+     * the original camera, no cheats but every character. The runtime's own launcher opens on
+     * its online rooms (recomp-ui: host, join, ready, chat); Play boots straight into the game. */
+    if (online) {
+        SetEnvironmentVariableW(L"SHAOLIN_FPS", L"60"); SetEnvironmentVariableW(L"SHAOLIN_FAST_LOADING", L"1");
+        SetEnvironmentVariableW(L"SHAOLIN_CAMERA", L"original"); SetEnvironmentVariableW(L"SHAOLIN_CHEATS", L"roster");
+        /* recomp-ui has no start-on-netplay option; its test script opens the view. A script
+         * that runs out quits the launcher, so this one ends in a wait of ~1 year of frames. */
+        SetEnvironmentVariableW(L"LNG_SCRIPT", L"view:netplay;wait:2000000000");
+    } else SetEnvironmentVariableW(L"LNG_SCRIPT", NULL);
+    swprintf(cmd, 65536, L"\"%ls\" --game \"%ls\" %ls", exe, cfg, online ? L"--launcher" : L"--no-launcher");
     wchar_t log[32768]; join(log, store, L"runtime.log");
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
     HANDLE lh = CreateFileW(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -391,16 +600,62 @@ static void play(void) {
     notice(L"Shaolin is running. Some antivirus programs hold a newly built game for a moment on its first start.");
 }
 
+/* ---- Achievements (achievements.ini, written by the game: sh_achievements.c) -------- */
+#include "sh_achievements.h"
+#define ACH_SHOWN 8   /* achievement rows on screen at once; the list scrolls */
+static long long ach_time[SH_A_COUNT]; static int ach_inn, ach_schools, ach_top;
+static wchar_t ach_name[SH_A_COUNT][40], ach_pts[SH_A_COUNT][24], ach_help[600];
+static void ach_load(void) {
+    wchar_t p[32768]; join(p, store, L"achievements.ini");
+    for (int i = 0; i < SH_A_COUNT; i++) {
+        wchar_t id[64], v[32]; MultiByteToWideChar(CP_UTF8, 0, sh_achievements[i].id, -1, id, 64);
+        GetPrivateProfileStringW(L"achievements", id, L"0", v, 32, p); ach_time[i] = _wtoi64(v);
+        /* the banner's capitals, in title case for the launcher ("T'AI CHI CHUAN" -> "T'ai Chi Chuan") */
+        MultiByteToWideChar(CP_UTF8, 0, sh_achievements[i].name, -1, ach_name[i], 40);
+        for (int k = 1; ach_name[i][k]; k++) if (ach_name[i][k - 1] != L' ') ach_name[i][k] = towlower(ach_name[i][k]);
+        swprintf(ach_pts[i], 24, ach_time[i] ? L"\u2713  %d pts" : L"%d pts", sh_achievements[i].points);
+    }
+    ach_inn = GetPrivateProfileIntW(L"progress", L"inn_nights", 0, p);
+    ach_schools = GetPrivateProfileIntW(L"progress", L"schools", 0, p) & 63;
+}
+static void ach_totals(int *earned, int *total, int *count) {
+    *earned = *total = *count = 0;
+    for (int i = 0; i < SH_A_COUNT; i++) { *total += sh_achievements[i].points; if (ach_time[i]) { *earned += sh_achievements[i].points; ++*count; } }
+}
+static const wchar_t *ach_help_for(int i) {
+    int e, t, c; ach_totals(&e, &t, &c);
+    if (i < 0) { swprintf(ach_help, 600, L"%d of %d earned, %d of %d points. Story ones count with story cheats off.", c, SH_A_COUNT, e, t); return ach_help; }
+    wchar_t d[300]; MultiByteToWideChar(CP_UTF8, 0, sh_achievements[i].desc, -1, d, 300);
+    wchar_t extra[160] = L"";
+    if (ach_time[i]) {
+        time_t tt = (time_t)ach_time[i]; struct tm *tm = localtime(&tt); wchar_t day[64] = L"";
+        if (tm) wcsftime(day, 64, L"%d %B %Y", tm);
+        swprintf(extra, 160, L"  Earned %ls.", day);
+    } else if (sh_achievements[i].progress_goal) {
+        int have = i == SH_A_INN_10 ? ach_inn : __builtin_popcount((unsigned)ach_schools), goal = sh_achievements[i].progress_goal;
+        swprintf(extra, 160, L"  %d of %d so far.", have > goal ? goal : have, goal);
+    }
+    swprintf(ach_help, 600, L"%ls%ls", d, extra); return ach_help;
+}
+
 /* ---- Rows ------------------------------------------------------------------ */
 typedef struct { const wchar_t *label; const wchar_t *value; } Row;
+static int row_dim[16];   /* rows() marks achievements not earned yet */
+/* The folder rows show a path and open a folder picker: no ◂ ▸, left/right do nothing. */
+static int folder_row(int i) { return (page == P_IMPORT && i == 1) || (page == P_INSTALL && i == 3); }
 static int rows(Row *r) {
-    int n = 0;
+    int n = 0; memset(row_dim, 0, sizeof row_dim);
     switch (page) {
-    case P_IMPORT: r[n++] = (Row){L"Find your game (.bin)", NULL}; r[n++] = (Row){L"Quit", NULL}; break;
+    case P_IMPORT:
+        r[n++] = (Row){L"Find your game (.bin)", NULL}; r[n++] = (Row){L"Install folder", store}; r[n++] = (Row){L"Quit", NULL}; break;
     case P_SETUP: r[n++] = (Row){busy ? L"Please wait" : L"Continue", NULL}; break;
-    case P_MAIN: r[n++] = (Row){L"Play", NULL}; r[n++] = (Row){L"Options", NULL};
-        r[n++] = (Row){L"Controls", NULL}; r[n++] = (Row){L"Cheats", NULL};
+    case P_MAIN: r[n++] = (Row){L"Play", NULL}; r[n++] = (Row){L"Online", NULL}; r[n++] = (Row){L"Options", NULL};
+        r[n++] = (Row){L"Controls", NULL}; r[n++] = (Row){L"Cheats", NULL}; r[n++] = (Row){L"Achievements", NULL};
         r[n++] = (Row){L"Game installation", NULL}; r[n++] = (Row){L"Quit", NULL}; break;
+    case P_ACH:
+        for (int i = ach_top; i < ach_top + ACH_SHOWN && i < SH_A_COUNT; i++) { row_dim[n] = !ach_time[i]; r[n++] = (Row){ach_name[i], ach_pts[i]}; }
+        row_dim[n] = 0; r[n++] = (Row){L"Pop-ups", opt_ach_popups ? L"On" : L"Off"};   /* row ACH_SHOWN */
+        row_dim[n] = 0; r[n++] = (Row){L"Back", NULL}; break;
     case P_CONTROLS:
         r[n++] = (Row){L"Keyboard layout", keys_names[opt_keys]};
         r[n++] = (Row){L"Edit keyboard keys", NULL};
@@ -419,7 +674,7 @@ static int rows(Row *r) {
         r[n++] = (Row){L"Fast loading", opt_fast_loading ? L"On" : L"Off"}; r[n++] = (Row){L"Back", NULL}; break;
     case P_INSTALL:
         r[n++] = (Row){L"Rebuild game", NULL}; r[n++] = (Row){L"Change game disc", NULL}; r[n++] = (Row){L"Open game folder", NULL};
-        r[n++] = (Row){L"Open setup log", NULL}; r[n++] = (Row){L"Report a problem", NULL}; r[n++] = (Row){L"Back", NULL}; break;
+        r[n++] = (Row){L"Game folder", store}; r[n++] = (Row){L"Open setup log", NULL}; r[n++] = (Row){L"Report a problem", NULL}; r[n++] = (Row){L"Back", NULL}; break;
     }
     return n;
 }
@@ -438,7 +693,7 @@ static const wchar_t *help_for(void) {
         case 7: return opt_shadow ? L"Shadows get smooth, rounded edges at your resolution, in the story and in fights."
                                   : L"The PlayStation's own blocky shadow edges.";
         case 8: return L"Matches frames to your display to stop tearing.";
-        case 9: return L"Loads finish about 3x sooner. Fights, movies and music still play at normal speed.";
+        case 9: return L"Loads finish much sooner. Fights, movies and music still play at normal speed.";
     }
     if (page == P_CONTROLS) switch (sel) {
         case 0: return opt_keys == 0 ? L"WASD move, K/Enter X, L O, J Square, I/Backspace Triangle, U O Y P shoulders, Esc Start."
@@ -447,18 +702,28 @@ static const wchar_t *help_for(void) {
         case 1: return L"Opens keybinds.ini in Notepad and switches the layout to Custom.";
         case 2: return L"Wheel moves through menus, left click chooses, right click goes back. Off during fights.";
     }
-    if (page == P_IMPORT) return L"Pick the .bin (or .cue) of your own Shaolin disc (Europe, SLES-01658). Nothing is downloaded from the game.";
+    if (page == P_IMPORT) return sel == 1 ? L"Where the game is installed (about 6 GB). Choose to pick another folder or drive."
+                                          : L"Pick the .bin (or .cue) of your own Shaolin disc (Europe, SLES-01658). Nothing is downloaded from the game.";
     if (page == P_INSTALL) switch (sel) {
         case 0: return L"Compiles your native game again from your installed disc.";
         case 1: return L"Choose a different disc image of Shaolin.";
-        case 4: return L"Saves a ZIP to your Desktop with the launcher's picture, recent logs and your settings (no game data), to attach to a bug report.";
+        case 3: return L"Where the game is installed. Choose to move it to another folder or drive: saves and settings go with it.";
+        case 5: return L"Saves a ZIP to your Desktop with the launcher's picture, recent logs and your settings (no game data), to attach to a bug report.";
     }
     if (page == P_CHEATS) switch (sel) {
         case 0: return L"Story: your vitality stays full.";
         case 1: return L"Story: your endurance never runs down.";
         case 2: return L"Story: your purse holds the game's maximum, 9,999 copper.";
         case 3: return L"Story: level 99 with maximum might, defense, vitality and endurance.";
+        case 4: return L"Versus: every fighter is selectable: Jun, Alex, the masters and everyone from the story. Always on online.";
     }
+    if (page == P_ACH && sel == ACH_SHOWN)
+        return opt_ach_popups ? L"A small card at the top left of the game as you earn each one. It waits until a fight is over."
+                              : L"No card in the game: achievements are still earned, quietly, and listed here.";
+    if (page == P_ACH) return ach_help_for(sel < ACH_SHOWN ? ach_top + sel : -1);
+    if (page == P_MAIN && sel == 5) { ach_load(); return ach_help_for(-1); }
+    if (page == P_MAIN && sel == 1)
+        return L"Versus online: host a room (up to 8 players) or join one. Seats nobody takes are played by the computer.";
     return NULL;
 }
 static void change(int dir) {
@@ -468,13 +733,14 @@ static void change(int dir) {
         else if (sel == 2) { opt_mouse = !opt_mouse; save_settings(); }
         return;
     }
+    if (page == P_ACH) { if (sel == ACH_SHOWN) { opt_ach_popups = !opt_ach_popups; save_settings(); } (void)dir; return; }
     if (page != P_OPTIONS) return;
     int *v[] = {&opt_fps, &opt_res, &opt_aspect, &opt_window, &opt_filter, &opt_aa, &opt_hud, &opt_shadow, &opt_vsync, &opt_fast_loading}; int m[] = {2, 5, 3, 3, 3, 3, 2, 2, 2, 2};
     if (sel < 10) { *v[sel] = (*v[sel] + (dir > 0 ? 1 : m[sel] - 1)) % m[sel]; save_settings(); }
 }
 static void back(void) {
-    if (page == P_OPTIONS || page == P_INSTALL || page == P_CHEATS || page == P_CONTROLS) {
-        sel = page == P_OPTIONS ? 1 : page == P_CONTROLS ? 2 : page == P_CHEATS ? 3 : 4; page = P_MAIN;
+    if (page == P_OPTIONS || page == P_INSTALL || page == P_CHEATS || page == P_CONTROLS || page == P_ACH) {
+        sel = page == P_OPTIONS ? 2 : page == P_CONTROLS ? 3 : page == P_CHEATS ? 4 : page == P_ACH ? 5 : 6; page = P_MAIN;
     }
 }
 static void edit_keys(void) {
@@ -487,12 +753,14 @@ static void report_problem(void);
 static void activate(void) {
     Row r[16]; rows(r); (void)r;
     switch (page) {
-    case P_IMPORT: if (sel == 0) find_game(); else PostQuitMessage(0); break;
+    case P_IMPORT: if (sel == 0) find_game(); else if (sel == 1) choose_folder(); else PostQuitMessage(0); break;
     case P_SETUP: if (!busy) { refresh_install_state(); page = installed ? P_MAIN : P_IMPORT; sel = 0; } break;
     case P_MAIN:
-        if (sel == 0) play(); else if (sel == 1) { page = P_OPTIONS; sel = 0; }
-        else if (sel == 2) { page = P_CONTROLS; sel = 0; } else if (sel == 3) { page = P_CHEATS; sel = 0; }
-        else if (sel == 4) { page = P_INSTALL; sel = 0; } else PostQuitMessage(0); break;
+        if (sel == 0) play(0); else if (sel == 1) play(1); else if (sel == 2) { page = P_OPTIONS; sel = 0; }
+        else if (sel == 3) { page = P_CONTROLS; sel = 0; } else if (sel == 4) { page = P_CHEATS; sel = 0; }
+        else if (sel == 5) { ach_load(); page = P_ACH; sel = 0; ach_top = 0; }
+        else if (sel == 6) { page = P_INSTALL; sel = 0; } else PostQuitMessage(0); break;
+    case P_ACH: if (sel == ACH_SHOWN) { opt_ach_popups = !opt_ach_popups; save_settings(); } else if (sel > ACH_SHOWN) back(); break;
     case P_CONTROLS: if (sel == 3) back(); else if (sel == 1) edit_keys(); else change(1); break;
     case P_CHEATS: if (sel == CH_COUNT) back(); else change(1); break;
     case P_OPTIONS: if (sel == 10) back(); else change(1); break;
@@ -500,8 +768,9 @@ static void activate(void) {
         if (sel == 0) start_setup(1);
         else if (sel == 1) find_game();
         else if (sel == 2) ShellExecuteW(NULL, L"open", store, NULL, NULL, SW_SHOWNORMAL);
-        else if (sel == 3) { wchar_t p[32768]; join(p, store, L"build.log"); if (!exists(p)) join(p, store, L"setup.log"); ShellExecuteW(NULL, L"open", p, NULL, NULL, SW_SHOWNORMAL); }
-        else if (sel == 4) report_problem();
+        else if (sel == 3) choose_folder();
+        else if (sel == 4) { wchar_t p[32768]; join(p, store, L"build.log"); if (!exists(p)) join(p, store, L"setup.log"); ShellExecuteW(NULL, L"open", p, NULL, NULL, SW_SHOWNORMAL); }
+        else if (sel == 5) report_problem();
         else back();
         break;
     }
@@ -613,7 +882,7 @@ static void draw_logo(int x, int y, int w, int h) {
         }
     }
 }
-static int plaque_h(void) { return (int)((page == P_OPTIONS || page == P_INSTALL || page == P_CHEATS || page == P_MAIN ? 132 : 170) * S); }   /* long pages: a shorter plaque leaves room for the help line */
+static int plaque_h(void) { return (int)((page == P_OPTIONS || page == P_INSTALL || page == P_CHEATS || page == P_MAIN || page == P_ACH ? 132 : 170) * S); }   /* long pages: a shorter plaque leaves room for the help line */
 static void draw_plaque(int cx, int top) {
     int pw = (int)(620 * S), ph = plaque_h(), x = cx - pw / 2, y = top;
     blend_rect(x + (int)(6 * S), y + (int)(8 * S), pw, ph, RGBX(10, 0, 0), 120);                 /* shadow */
@@ -686,11 +955,14 @@ static void render(void) {
         }
         COLORREF c = on ? RGB(255, 255, 255) : RGB(234, 208, 140);
         if (page == P_SETUP && busy) c = RGB(170, 150, 110);
+        if (row_dim[i] && !on) c = RGB(176, 140, 96);   /* an achievement not earned yet */
         if (r[i].value) {
             RECT a = {lab, ry, vx0, ry + row_h}, b = {vx0, ry, vx1, ry + row_h};
+            UINT vf = DT_CENTER | DT_VCENTER | DT_SINGLELINE;
+            if (folder_row(i)) { b.left = lab + (int)(170 * S); vf = DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_PATH_ELLIPSIS; }   /* a path: wider, shortened in the middle */
             text_shadowed(r[i].label, a, item, c, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
-            text_shadowed(r[i].value, b, itemv, on ? RGB(170, 210, 255) : RGB(240, 226, 190), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            if (on) {   /* arrows pinned to the value column's edges, so the text never moves */
+            text_shadowed(r[i].value, b, itemv, on ? RGB(170, 210, 255) : RGB(240, 226, 190), vf);
+            if (on && !folder_row(i) && (page != P_ACH || i == ACH_SHOWN)) {   /* arrows pinned to the value column's edges, so the text never moves */
                 RECT al = {vx0, ry, vx0 + (int)(20 * S), ry + row_h}, ar = {vx1 - (int)(20 * S), ry, vx1, ry + row_h};
                 text(L"◂", al, itemv, RGB(170, 210, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
                 text(L"▸", ar, itemv, RGB(170, 210, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
@@ -716,7 +988,7 @@ static void render(void) {
         text_shadowed(h, a, note, RGB(244, 226, 180), DT_CENTER | DT_WORDBREAK | DT_END_ELLIPSIS);
     }
     RECT hint = {MARGIN, foot, W_ - MARGIN, foot + footh};
-    text(page == P_IMPORT || page == P_SETUP ? L"Enter / Ⓐ  choose" : L"↑↓ move    ←→ change    Enter / Ⓐ choose    Esc / Ⓑ back",
+    text(page == P_IMPORT || page == P_SETUP ? L"Enter / Ⓐ  choose" : page == P_ACH ? L"↑↓ move    ←→ pop-ups    Esc / Ⓑ back" : L"↑↓ move    ←→ change    Enter / Ⓐ choose    Esc / Ⓑ back",
          hint, note, RGB(220, 180, 120), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
     RECT ver = {MARGIN, foot, W_ - MARGIN, foot + footh};
     text(L"v" SH_VERSION L"  •  unofficial native port  •  your own disc required", ver, note, RGB(200, 150, 100), DT_LEFT | DT_VCENTER | DT_SINGLELINE);
@@ -733,11 +1005,16 @@ static void resize_buffers(int w, int h) {
 
 /* ---- Input ------------------------------------------------------------------ */
 static void key(int vk) {
-    int n = nrows ? nrows : 1;
-    if (vk == VK_UP) sel = (sel + n - 1) % n; else if (vk == VK_DOWN) sel = (sel + 1) % n;
+    int n = nrows ? nrows : 1; unsigned before = notice_serial;
+    if (page == P_ACH && vk == VK_DOWN && sel == ACH_SHOWN - 1 && ach_top + ACH_SHOWN < SH_A_COUNT) ach_top++;   /* scroll */
+    else if (page == P_ACH && vk == VK_UP && sel == 0 && ach_top > 0) ach_top--;
+    else if (page == P_ACH && vk == VK_UP && sel == 0) { ach_top = SH_A_COUNT - ACH_SHOWN; sel = n - 1; }   /* wrap to Back */
+    else if (page == P_ACH && vk == VK_DOWN && sel == n - 1) { ach_top = 0; sel = 0; }
+    else if (vk == VK_UP) sel = (sel + n - 1) % n; else if (vk == VK_DOWN) sel = (sel + 1) % n;
     else if (vk == VK_LEFT) change(-1); else if (vk == VK_RIGHT) change(1);
     else if (vk == VK_RETURN || vk == VK_SPACE) activate(); else if (vk == VK_ESCAPE || vk == VK_BACK) back();
-    status_text[0] = 0; InvalidateRect(mainwindow, NULL, FALSE);
+    if (notice_serial == before) status_text[0] = 0;
+    InvalidateRect(mainwindow, NULL, FALSE);
 }
 typedef struct { DWORD packet; WORD buttons; BYTE lt, rt; SHORT lx, ly, rx, ry; } XS;
 static DWORD (WINAPI *xinput_get)(DWORD, XS *);
@@ -759,9 +1036,14 @@ static void poll_work(void) {
         if (f && busy == 2) { char t[600] = {0}; fread(t, 1, sizeof t - 1, f); char *g = strstr(t, "progress="); if (g) build_percent = atoi(g + 9);
             char *nl = strchr(t, '\n'); if (nl) *nl = 0; wchar_t w[600]; MultiByteToWideChar(CP_UTF8, 0, t, -1, w, 600); if (w[0]) notice(w); }
         if (f) fclose(f);
+        if (busy == 3 && code == STILL_ACTIVE) { wchar_t m[200]; swprintf(m, 200, L"Moving your game: %d%% - keep this window open", build_percent < 0 ? 0 : build_percent); notice(m); }
         if (code != STILL_ACTIVE) {
             CloseHandle(worker); worker = NULL; LONG was = busy; busy = 0;
-            if (was == 1) { if (code) { notice(L"The disc image could not be copied into the game folder. Is the drive full?"); page = P_IMPORT; } else start_setup(0); }
+            if (was == 3) {
+                if (code) { notice(L"The game could not be copied to the new folder (is the drive full, or a file in use?). It stays where it was."); page = P_INSTALL; sel = 3; }
+                else { wcscpy(store, move_to); store_changed(); wchar_t m[600]; swprintf(m, 600, L"Your game is now in %ls.", store); notice(m); }
+            }
+            else if (was == 1) { if (code) { notice(L"The disc image could not be copied into the game folder. Is the drive full?"); page = P_IMPORT; } else start_setup(0); }
             else { refresh_install_state(); build_percent = code ? build_percent : 100;
                 if (code || !installed) { if (!status_text[0] || !wcsstr(status_text, L"FAILED")) notice(L"Setup stopped. Choose Game installation > Open setup log to see why, then Rebuild game."); }
                 else notice(L"Your native Shaolin is ready. Choose Continue, then Play."); }
@@ -769,26 +1051,366 @@ static void poll_work(void) {
         InvalidateRect(mainwindow, NULL, FALSE);
     }
     if (game_process) { DWORD c; if (GetExitCodeProcess(game_process, &c) && c != STILL_ACTIVE) { CloseHandle(game_process); game_process = NULL; ShowWindow(mainwindow, SW_RESTORE); SetForegroundWindow(mainwindow); status_text[0] = 0;
-        if (c != 0) { game_crashed = 1; page = P_INSTALL; sel = 4; wchar_t m[200]; swprintf(m, 200, L"Shaolin stopped unexpectedly (code 0x%08lX). Choose Report a problem to save a report for us.", (unsigned long)c); notice(m); }
+        if (c != 0) { game_crashed = 1; page = P_INSTALL; sel = 5; wchar_t m[200]; swprintf(m, 200, L"Shaolin stopped unexpectedly (code 0x%08lX). Choose Report a problem to save a report for us.", (unsigned long)c); notice(m); }
+        else {
+            /* ONLINE on the game's main menu (sh_mainmenu.c) leaves this file and closes the game:
+             * open the online rooms with the online settings, as the Online row does. */
+            wchar_t rt[32768], req[32768]; runtime_dir(rt); join(req, rt, L"online-request");
+            if (exists(req)) { DeleteFileW(req); play(1); }
+        }
         InvalidateRect(mainwindow, NULL, FALSE); } }
 }
+
+/* ---- Automatic updates (GitHub releases) -----------------------------------------------------
+ * At start a background thread asks GitHub for the latest release (User-Agent only, no personal
+ * data). A newer one is downloaded to <store>\update, checked against the SHA-256 digest GitHub
+ * lists for it, unpacked to a staging folder there and, once the launcher is idle (no setup, no
+ * game, no dialog), swapped into the app folder: the running exe is renamed to
+ * ShaolinRecomp.old.exe (deleted on the next start), the shipped folders and files are replaced,
+ * and the new launcher starts with the same arguments plus --updated-from <old version>. Any
+ * failure leaves the current install as it was. The store, saves and launcher.ini are never
+ * touched. A development folder (.git or .gitignore next to the exe) is checked, never replaced.
+ * Off: launcher.ini [options] auto_update=0, or --no-update.
+ * On start, if local-build.json's build_id differs from tools\install_game.py's BUILD_ID, the
+ * game is rebuilt (start_setup(1)), after the update check so an update doesn't rebuild twice.
+ * Tests, no window; results go to <store>\update.log (or --log <file>):
+ *   --check-update [--stage]                     latest version and URL; --stage also downloads,
+ *                                                verifies and unpacks it (exit 0 current, 2 newer, 1 failed)
+ *   --apply-update-from <zip> [--app-dir <dir>]  apply a local release zip (exit 0 applied, 3 not newer, 1 failed)
+ * SHAOLIN_UPDATE_TEST_VERSION=<x.y.z> stands in for SH_VERSION in every comparison (tests). */
+#include <stdarg.h>
+#define UPD_REPO "Hotwire114/shaolin-recomp"
+static const wchar_t *upd_items[] = {L"tools", L"source", L"recipe", L"licences", L"docs", L"README.md", L"LICENSE", L"Build-Launcher.ps1"};
+#define UPD_NITEMS (int)(sizeof upd_items / sizeof *upd_items)
+static wchar_t upd_log_path[32768], upd_root[32768];
+static volatile LONG upd_state;       /* 0 off, 1 checking, 2 downloading, 3 staged, 4 nothing to do, 5 applying, 6 restarting */
+static char upd_version[32];
+static int upd_rebuild_pending, upd_old_left, upd_shown, upd_installed_at_start, upd_dev;
+static DWORD upd_start_tick;
+static int upd_argc; static wchar_t **upd_argv;
+
+static void upd_log(const char *fmt, ...) {
+    static int opened; if (!upd_log_path[0]) join(upd_log_path, store, L"update.log");
+    FILE *f = _wfopen(upd_log_path, opened ? L"ab" : L"wb"); opened = 1; if (!f) return;
+    SYSTEMTIME t; GetLocalTime(&t); fprintf(f, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+    va_list a; va_start(a, fmt); vfprintf(f, fmt, a); va_end(a); fputs("\r\n", f); fclose(f);
+}
+static const char *upd_current(void) {
+    static char v[32]; const wchar_t *e = _wgetenv(L"SHAOLIN_UPDATE_TEST_VERSION");
+    if (e && *e) { WideCharToMultiByte(CP_UTF8, 0, e, -1, v, sizeof v, NULL, NULL); return v; }
+    return SH_VERSION;
+}
+/* Numeric, part by part ("1.10.0" > "1.9.2"); a leading v and anything after the digits are ignored. */
+static int upd_compare(const char *a, const char *b) {
+    if (*a == 'v' || *a == 'V') a++; if (*b == 'v' || *b == 'V') b++;
+    for (int i = 0; i < 4; i++) {
+        unsigned long x = 0, y = 0;
+        while (*a >= '0' && *a <= '9') x = x * 10 + (unsigned long)(*a++ - '0');
+        while (*b >= '0' && *b <= '9') y = y * 10 + (unsigned long)(*b++ - '0');
+        if (x != y) return x < y ? -1 : 1;
+        if (*a == '.') a++; if (*b == '.') b++;
+    }
+    return 0;
+}
+static int upd_isdir(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
+static void upd_remove(const wchar_t *p) {
+    DWORD a = GetFileAttributesW(p); if (a == INVALID_FILE_ATTRIBUTES) return;
+    if (a & FILE_ATTRIBUTE_DIRECTORY) remove_tree(p); else { SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL); DeleteFileW(p); }
+}
+static char *upd_read(const wchar_t *p, size_t cap, size_t *len) {
+    FILE *f = _wfopen(p, L"rb"); if (!f) return NULL; char *t = malloc(cap + 1); size_t n = t ? fread(t, 1, cap, f) : 0; fclose(f);
+    if (t) t[n] = 0; if (len) *len = n; return t;
+}
+/* Minimal JSON scan: the string value of "key" between from and end; *at gets the key's position. */
+static const char *upd_json_str(const char *from, const char *end, const char *key, char *out, size_t cap, const char **at) {
+    char want[64]; snprintf(want, sizeof want, "\"%s\"", key); size_t wl = strlen(want);
+    for (const char *p = strstr(from, want); p && p < end; p = strstr(p + 1, want)) {
+        const char *q = p + wl; while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q != ':') continue; q++; while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q != '"') continue; q++;
+        size_t n = 0; while (q[n] && q[n] != '"' && q[n] != '\\') n++;
+        if (q[n] != '"' || n >= cap) continue;
+        memcpy(out, q, n); out[n] = 0; if (at) *at = p; return q + n;
+    }
+    return NULL;
+}
+/* HTTPS GET with the updater's User-Agent. api: short timeouts and GitHub's JSON Accept header;
+ * the body is returned in *buf. Otherwise it is written to the file out. */
+static int upd_http(const char *url, int api, const wchar_t *out, char **buf, size_t *len) {
+    wchar_t wurl[2048], host[256], pathq[2048]; MultiByteToWideChar(CP_UTF8, 0, url, -1, wurl, 2048);
+    URL_COMPONENTS u; memset(&u, 0, sizeof u); u.dwStructSize = sizeof u; u.lpszHostName = host; u.dwHostNameLength = 256; u.lpszUrlPath = pathq; u.dwUrlPathLength = 2048;
+    if (!WinHttpCrackUrl(wurl, 0, 0, &u) || u.nScheme != INTERNET_SCHEME_HTTPS) return 0;
+    int ok = 0; DWORD code = 0; HINTERNET s = WinHttpOpen(L"ShaolinRecomp-updater", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0), c = NULL, r = NULL;
+    if (!s) s = WinHttpOpen(L"ShaolinRecomp-updater", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) { if (api) WinHttpSetTimeouts(s, 5000, 5000, 5000, 8000); else WinHttpSetTimeouts(s, 10000, 10000, 15000, 60000); c = WinHttpConnect(s, host, u.nPort, 0); }
+    if (c) r = WinHttpOpenRequest(c, L"GET", pathq, NULL, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE);
+    if (r && WinHttpSendRequest(r, api ? L"Accept: application/vnd.github+json\r\n" : WINHTTP_NO_ADDITIONAL_HEADERS, api ? (DWORD)-1L : 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(r, NULL)) {
+        DWORD cl = sizeof code; WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &code, &cl, WINHTTP_NO_HEADER_INDEX);
+        if (code == 200 && buf) {
+            size_t cap = 1 << 16, n = 0; char *b = malloc(cap + 1); DWORD got; ok = b != NULL;
+            while (ok && WinHttpReadData(r, b + n, (DWORD)(cap - n), &got) && got) { n += got;
+                if (n == cap) { char *g = cap < (4u << 20) ? realloc(b, cap * 2 + 1) : NULL; if (!g) ok = 0; else { b = g; cap *= 2; } } }
+            if (ok) { b[n] = 0; *buf = b; if (len) *len = n; } else free(b);
+        } else if (code == 200) {
+            HANDLE f = CreateFileW(out, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+            if (f != INVALID_HANDLE_VALUE) { static char chunk[1 << 16]; DWORD got, wrote; ok = 1;
+                while (WinHttpReadData(r, chunk, sizeof chunk, &got)) { if (!got) break; if (!WriteFile(f, chunk, got, &wrote, NULL) || wrote != got) { ok = 0; break; } }
+                CloseHandle(f); if (!ok) DeleteFileW(out); }
+        }
+    }
+    if (!ok) upd_log("http: %s -> %s (status %lu, error %lu)", api ? "GitHub API" : "download", code ? "refused" : "no answer", (unsigned long)code, (unsigned long)GetLastError());
+    if (r) WinHttpCloseHandle(r); if (c) WinHttpCloseHandle(c); if (s) WinHttpCloseHandle(s); return ok;
+}
+/* Latest release: 1 newer than this launcher, 0 not newer, -1 the check failed. */
+static int upd_check(char *ver, size_t vcap, char *url, size_t ucap, char *digest, size_t dcap) {
+    char *json = NULL; size_t n = 0; ver[0] = url[0] = digest[0] = 0;
+    if (!upd_http("https://api.github.com/repos/" UPD_REPO "/releases/latest", 1, NULL, &json, &n)) { upd_log("check: GitHub could not be reached (offline or rate-limited)"); return -1; }
+    const char *end = json + n, *at = NULL, *p = strstr(json, "\"assets\""), *e; int found = 0;
+    if (!upd_json_str(json, end, "tag_name", ver, vcap, NULL)) { free(json); upd_log("check: the answer has no tag_name"); return -1; }
+    while (p && (e = upd_json_str(p, end, "browser_download_url", url, ucap, &at))) {
+        size_t k = strlen(url);
+        if (k > 4 && !_stricmp(url + k - 4, ".zip")) { char d[100];
+            if (upd_json_str(p, at, "digest", d, sizeof d, NULL) && !strncmp(d, "sha256:", 7) && strlen(d + 7) == 64 && dcap > 64) strcpy(digest, d + 7);
+            found = 1; break; }
+        p = e;
+    }
+    free(json);
+    if (ver[0] == 'v' || ver[0] == 'V') memmove(ver, ver + 1, strlen(ver));
+    if (!found) { url[0] = 0; upd_log("check: latest is %s, but it has no .zip asset", ver); return -1; }
+    if (strncmp(url, "https://github.com/" UPD_REPO "/releases/download/", strlen("https://github.com/" UPD_REPO "/releases/download/"))) {
+        upd_log("check: the asset URL is not this project's release download: %s", url); return -1; }
+    int newer = upd_compare(ver, upd_current()) > 0;
+    upd_log("check: current %s, latest %s, %s; zip %s; sha256 %s", upd_current(), ver, newer ? "NEWER" : "not newer", url, digest[0] ? digest : "(none listed)");
+    return newer;
+}
+/* SH_VERSION of a staged release, read from its source\launcher.c. */
+static int upd_staged_version(const wchar_t *root, char *out, size_t cap) {
+    wchar_t p[32768]; join(p, root, L"source\\launcher.c"); char *t = upd_read(p, 1 << 20, NULL), *q; int ok = 0;
+    if (t && (q = strstr(t, "#define SH_VERSION \""))) { q += 20; size_t n = 0; while (q[n] && q[n] != '"') n++; if (q[n] == '"' && n && n < cap) { memcpy(out, q, n); out[n] = 0; ok = 1; } }
+    free(t); return ok;
+}
+/* Unpacks a release zip to <store>\update\staging and finds its root (the folder holding
+ * ShaolinRecomp.exe, also when the zip wraps everything in one folder). */
+static int upd_unpack(const wchar_t *zip, wchar_t *root) {
+    wchar_t stage[32768], p[32768]; join(stage, store, L"update\\staging"); if (upd_isdir(stage)) remove_tree(stage); ensure(stage);
+    char why[300]; if (!zip_extract(zip, stage, NULL, why, sizeof why)) { upd_log("unpack: %s", why); return 0; }
+    wcscpy(root, stage); join(p, root, L"ShaolinRecomp.exe");
+    if (!exists(p)) { WIN32_FIND_DATAW d; wchar_t pat[32768]; join(pat, stage, L"*"); HANDLE h = FindFirstFileW(pat, &d); int dirs = 0;
+        if (h != INVALID_HANDLE_VALUE) { do if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && wcscmp(d.cFileName, L".") && wcscmp(d.cFileName, L"..")) { dirs++; join(root, stage, d.cFileName); } while (FindNextFileW(h, &d)); FindClose(h); }
+        if (dirs != 1) wcscpy(root, stage); join(p, root, L"ShaolinRecomp.exe"); }
+    char mz[2] = {0}; FILE *f = _wfopen(p, L"rb"); if (f) { fread(mz, 1, 2, f); fclose(f); }
+    wchar_t a[32768], b[32768]; join(a, root, L"tools\\setup_game.py"); join(b, root, L"tools\\install_game.py");
+    if (mz[0] != 'M' || mz[1] != 'Z' || !exists(a) || !exists(b)) { upd_log("unpack: the zip is not a Shaolin Recomp release (no ShaolinRecomp.exe or tools)"); return 0; }
+    return 1;
+}
+static int upd_copy_tree(const wchar_t *src, const wchar_t *dst) {
+    if (!CreateDirectoryW(dst, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return 0;
+    WIN32_FIND_DATAW d; wchar_t pat[32768], s[32768], t[32768]; join(pat, src, L"*"); HANDLE h = FindFirstFileW(pat, &d); int ok = 1;
+    if (h == INVALID_HANDLE_VALUE) return 1;
+    do { if (!wcscmp(d.cFileName, L".") || !wcscmp(d.cFileName, L"..")) continue; join(s, src, d.cFileName); join(t, dst, d.cFileName);
+        if (!(d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY ? upd_copy_tree(s, t) : CopyFileW(s, t, FALSE))) ok = 0; } while (ok && FindNextFileW(h, &d));
+    FindClose(h); return ok;
+}
+/* Same volume: a rename. The store may be on another drive than the app: then a copy. */
+static int upd_move(const wchar_t *src, const wchar_t *dst) {
+    if (MoveFileExW(src, dst, MOVEFILE_COPY_ALLOWED)) return 1;
+    return upd_isdir(src) && upd_copy_tree(src, dst);
+}
+static int upd_is_dev(const wchar_t *app) { wchar_t p[32768], q[32768]; join(p, app, L".git"); join(q, app, L".gitignore"); return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES || exists(q); }
+/* Start of every run: delete *.old.exe left by an update, put back anything an interrupted
+ * update set aside. Returns how many old exes could not be deleted yet (still running). */
+static int upd_cleanup(const wchar_t *app) {
+    wchar_t pat[32768], p[32768], a[32768]; int left = 0; WIN32_FIND_DATAW d; join(pat, app, L"*.old.exe"); HANDLE h = FindFirstFileW(pat, &d);
+    if (h != INVALID_HANDLE_VALUE) { do { join(p, app, d.cFileName); SetFileAttributesW(p, FILE_ATTRIBUTE_NORMAL);
+        if (DeleteFileW(p)) upd_log("cleanup: deleted %ls", d.cFileName); else left++; } while (FindNextFileW(h, &d)); FindClose(h); }
+    for (int i = 0; i < UPD_NITEMS; i++) { join(a, app, upd_items[i]); swprintf(p, 32768, L"%ls.update-old", a);
+        if (GetFileAttributesW(p) == INVALID_FILE_ATTRIBUTES) continue;
+        if (GetFileAttributesW(a) == INVALID_FILE_ATTRIBUTES) { MoveFileW(p, a); upd_log("cleanup: restored %ls from an interrupted update", upd_items[i]); }
+        else { upd_remove(p); upd_log("cleanup: removed %ls.update-old", upd_items[i]); } }
+    return left;
+}
+/* Swaps a staged release into app. All or nothing: on any failure everything is put back. */
+static int upd_apply(const wchar_t *root, const wchar_t *app) {
+    wchar_t s[32768], a[32768], b[32768], exe[32768], oldexe[32768]; int moved[UPD_NITEMS] = {0}, tried[UPD_NITEMS] = {0}, exe_moved = 0, exe_tried = 0, i;
+    if (upd_is_dev(app)) { upd_log("apply: %ls is a development folder (.git/.gitignore); not replacing it", app); return 0; }
+    join(a, app, L".update-probe"); HANDLE h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) { upd_log("apply: the app folder is not writable"); return 0; } CloseHandle(h);
+    for (i = 0; i < UPD_NITEMS; i++) {          /* 1: set the old files aside (renames in the app folder) */
+        join(s, root, upd_items[i]); join(a, app, upd_items[i]); swprintf(b, 32768, L"%ls.update-old", a);
+        if (GetFileAttributesW(s) == INVALID_FILE_ATTRIBUTES || GetFileAttributesW(a) == INVALID_FILE_ATTRIBUTES) continue;
+        upd_remove(b); if (!MoveFileW(a, b)) { upd_log("apply: %ls is in use (error %lu)", upd_items[i], (unsigned long)GetLastError()); goto undo; } moved[i] = 1;
+    }
+    join(exe, app, L"ShaolinRecomp.exe"); join(oldexe, app, L"ShaolinRecomp.old.exe");
+    if (exists(oldexe)) { SetFileAttributesW(oldexe, FILE_ATTRIBUTE_NORMAL); if (!DeleteFileW(oldexe)) swprintf(oldexe, 32768, L"%ls\\ShaolinRecomp.%lu.old.exe", app, (unsigned long)GetTickCount()); }
+    if (exists(exe)) { if (!MoveFileW(exe, oldexe)) { upd_log("apply: the launcher could not be renamed (error %lu)", (unsigned long)GetLastError()); goto undo; } exe_moved = 1; }
+    for (i = 0; i < UPD_NITEMS; i++) {          /* 2: put the new ones in */
+        join(s, root, upd_items[i]); join(a, app, upd_items[i]); if (GetFileAttributesW(s) == INVALID_FILE_ATTRIBUTES) continue;
+        tried[i] = 1; if (!upd_move(s, a)) { upd_log("apply: %ls could not be put in place (error %lu)", upd_items[i], (unsigned long)GetLastError()); goto undo; }
+    }
+    join(s, root, L"ShaolinRecomp.exe"); exe_tried = 1;
+    if (!upd_move(s, exe)) { upd_log("apply: the new launcher could not be put in place (error %lu)", (unsigned long)GetLastError()); goto undo; }
+    for (i = 0; i < UPD_NITEMS; i++) if (moved[i]) { join(a, app, upd_items[i]); swprintf(b, 32768, L"%ls.update-old", a); upd_remove(b); }   /* 3: done */
+    upd_log("apply: replaced the launcher and its files in %ls", app);
+    return 1;
+undo:
+    for (i = 0; i < UPD_NITEMS; i++) { join(a, app, upd_items[i]); swprintf(b, 32768, L"%ls.update-old", a);
+        if (tried[i] || moved[i]) upd_remove(a); if (moved[i]) MoveFileW(b, a); }
+    if (exe_tried) DeleteFileW(exe);
+    if (exe_moved) MoveFileW(oldexe, exe);
+    upd_log("apply: undone; the current install is unchanged");
+    return 0;
+}
+/* Appends one argument, quoted the way CommandLineToArgvW reads it back. */
+static void upd_arg(wchar_t *cmd, size_t cap, const wchar_t *arg) {
+    size_t n = wcslen(cmd); if (n + 4 + 2 * wcslen(arg) >= cap) return; wchar_t *o = cmd + n; *o++ = L' ';
+    if (*arg && !wcspbrk(arg, L" \t\"")) { wcscpy(o, arg); return; }
+    *o++ = L'"';
+    for (const wchar_t *p = arg;; p++) { size_t bs = 0; while (*p == L'\\') { bs++; p++; }
+        if (!*p) { while (bs--) { *o++ = L'\\'; *o++ = L'\\'; } break; }
+        if (*p == L'"') { for (size_t k = 0; k < bs * 2 + 1; k++) *o++ = L'\\'; } else while (bs--) *o++ = L'\\';
+        *o++ = *p; }
+    *o++ = L'"'; *o = 0;
+}
+static void upd_command(wchar_t *cmd, size_t cap, const wchar_t *app, const char *from) {
+    swprintf(cmd, cap, L"\"%ls\\ShaolinRecomp.exe\"", app);
+    for (int i = 1; i < upd_argc; i++) {
+        if (!wcscmp(upd_argv[i], L"--updated-from")) { i++; continue; }
+        if (!wcscmp(upd_argv[i], L"--play") && upd_installed_at_start) continue;   /* the game was already started once */
+        upd_arg(cmd, cap, upd_argv[i]);
+    }
+    wchar_t w[32]; MultiByteToWideChar(CP_UTF8, 0, from, -1, w, 32); upd_arg(cmd, cap, L"--updated-from"); upd_arg(cmd, cap, w);
+}
+static unsigned __stdcall upd_worker(void *arg) {
+    (void)arg; char ver[32], url[1024], digest[80], staged[32];
+    int newer = upd_check(ver, sizeof ver, url, sizeof url, digest, sizeof digest);
+    if (newer == 1 && upd_dev) { upd_log("update: this is a development folder; not downloading"); newer = 0; }
+    if (newer != 1) { InterlockedExchange(&upd_state, 4); return 0; }
+    strcpy(upd_version, ver); InterlockedExchange(&upd_state, 2);
+    wchar_t dir[32768], zip[32768]; join(dir, store, L"update"); ensure(dir); join(zip, dir, L"release.zip");
+    char hex[65]; unsigned long long bytes = 0; int ok = upd_http(url, 0, zip, NULL, NULL);
+    if (ok && digest[0] && !(file_sha256(zip, hex, &bytes) && !_stricmp(hex, digest))) { upd_log("update: the download failed its SHA-256 check"); ok = 0; }
+    if (ok) ok = upd_unpack(zip, upd_root);
+    if (ok && upd_staged_version(upd_root, staged, sizeof staged) && upd_compare(staged, upd_current()) <= 0) { upd_log("update: the release's launcher says %s, not newer; skipped", staged); ok = 0; }
+    if (!ok) { remove_tree(dir); InterlockedExchange(&upd_state, 4); return 0; }
+    upd_log("update: v%s downloaded and unpacked; applying when the launcher is idle", ver);
+    InterlockedExchange(&upd_state, 3); return 0;
+}
+static int upd_needs_rebuild(void) {
+    wchar_t p[32768]; char have[64] = "", want[64] = ""; size_t n = 0; char *t;
+    join(p, store, L"local-build.json"); if ((t = upd_read(p, 1 << 16, &n))) { upd_json_str(t, t + n, "build_id", have, sizeof have, NULL); free(t); }
+    join(p, appdir, L"tools\\install_game.py");
+    if ((t = upd_read(p, 1 << 20, NULL))) { for (char *q = strstr(t, "BUILD_ID"); q; q = strstr(q + 1, "BUILD_ID")) {
+            if (q != t && q[-1] != '\n') continue; char *v = q + 8; while (*v == ' ') v++; if (*v++ != '=') continue; while (*v == ' ') v++;
+            char quote = *v++; if (quote != '\'' && quote != '"') continue; size_t k = 0; while (v[k] && v[k] != quote && v[k] != '\n') k++;
+            if (v[k] == quote && k < sizeof want) { memcpy(want, v, k); want[k] = 0; } break; }
+        free(t); }
+    if (!have[0] || !want[0] || !strcmp(have, want)) return 0;
+    upd_log("rebuild: the installed game is build %s, this version needs %s", have, want); return 1;
+}
+static void upd_rebuild(void) {
+    upd_rebuild_pending = 0; start_setup(1); if (busy != 2) return;
+    setup_status("Rebuilding your game for v" SH_VERSION ": this version changes the game.");
+    notice(L"Rebuilding your game for v" SH_VERSION L": this version changes the game. This takes a few minutes.");
+}
+/* Startup hook (before the window): cleanup, and the headless test switches. -1: carry on. */
+static int upd_cli(int argc, wchar_t **argv) {
+    const wchar_t *from = NULL; wchar_t app[32768]; int check = 0, stage = 0; wcscpy(app, appdir);
+    for (int i = 1; i < argc; i++) {
+        if (!wcscmp(argv[i], L"--check-update")) check = 1; else if (!wcscmp(argv[i], L"--stage")) stage = 1;
+        if (i + 1 >= argc) continue;
+        if (!wcscmp(argv[i], L"--log")) GetFullPathNameW(argv[i + 1], 32768, upd_log_path, NULL);
+        else if (!wcscmp(argv[i], L"--apply-update-from")) from = argv[i + 1];
+        else if (!wcscmp(argv[i], L"--app-dir")) { GetFullPathNameW(argv[i + 1], 32768, app, NULL); size_t k = wcslen(app); while (k > 3 && app[k - 1] == L'\\') app[--k] = 0; }
+    }
+    wchar_t dir[32768]; join(dir, store, L"update");
+    if (from) {
+        wchar_t zip[32768], cmd[65536]; char staged[32]; GetFullPathNameW(from, 32768, zip, NULL);
+        upd_log("apply-update-from %ls into %ls (current version %s)", zip, app, upd_current());
+        upd_cleanup(app); if (upd_isdir(dir)) remove_tree(dir);
+        if (!upd_unpack(zip, upd_root)) { remove_tree(dir); upd_log("result: FAILED (unpack)"); return 1; }
+        if (!upd_staged_version(upd_root, staged, sizeof staged)) { remove_tree(dir); upd_log("result: FAILED (no SH_VERSION in source\\launcher.c)"); return 1; }
+        if (upd_compare(staged, upd_current()) <= 0) { remove_tree(dir); upd_log("result: NOT NEWER (zip %s, current %s); nothing changed", staged, upd_current()); return 3; }
+        int ok = upd_apply(upd_root, app); remove_tree(dir);
+        if (ok) { upd_argc = argc; upd_argv = argv; upd_command(cmd, 65536, app, upd_current()); upd_log("result: APPLIED v%s; a launcher would now restart as: %ls", staged, cmd); }
+        else upd_log("result: FAILED (apply)");
+        return ok ? 0 : 1;
+    }
+    if (check) {
+        char ver[32], url[1024], digest[80]; int newer = upd_check(ver, sizeof ver, url, sizeof url, digest, sizeof digest);
+        if (newer >= 0) upd_log("latest: %s %s", ver, url);
+        if (newer >= 0 && stage) {
+            wchar_t zip[32768]; char hex[65] = "", staged[32] = "?"; unsigned long long bytes = 0; ensure(dir); join(zip, dir, L"release.zip");
+            int ok = upd_http(url, 0, zip, NULL, NULL) && file_sha256(zip, hex, &bytes);
+            upd_log("stage: download %s, %llu bytes, sha256 %s (%s)", ok ? "ok" : "FAILED", bytes, hex, !digest[0] ? "no digest listed" : !_stricmp(hex, digest) ? "matches" : "MISMATCH");
+            if (ok && digest[0] && _stricmp(hex, digest)) ok = 0;
+            if (ok) { ok = upd_unpack(zip, upd_root); if (ok) upd_staged_version(upd_root, staged, sizeof staged); upd_log("stage: unpack %s; its launcher is v%s", ok ? "ok" : "FAILED", staged); }
+            remove_tree(dir); if (!ok) return 1;
+        }
+        return newer < 0 ? 1 : newer ? 2 : 0;
+    }
+    upd_old_left = upd_cleanup(appdir);
+    return -1;
+}
+/* Startup hook (window shown): the rebuild check and the background update check. */
+static void upd_begin(int argc, wchar_t **argv) {
+    upd_argc = argc; upd_argv = argv; upd_installed_at_start = installed; upd_start_tick = GetTickCount(); upd_dev = upd_is_dev(appdir);
+    wchar_t v[16], dir[32768]; int on = 1, updated = 0; GetPrivateProfileStringW(L"options", L"auto_update", L"", v, 16, ini);
+    if (!v[0]) WritePrivateProfileStringW(L"options", L"auto_update", L"1", ini); else on = _wtoi(v) != 0;
+    for (int i = 1; i < argc; i++) { if (!wcscmp(argv[i], L"--no-update")) on = 0; if (!wcscmp(argv[i], L"--updated-from")) updated = 1; }
+    join(dir, store, L"update"); if (upd_isdir(dir)) remove_tree(dir);
+    if (updated) { on = 0; notice(L"Updated to v" SH_VERSION L"."); }   /* never update twice in a row */
+    if (!updated) upd_old_left = 0;
+    upd_log("launcher v%s: auto update %s%s", SH_VERSION, on ? "on" : "off", upd_dev ? " (development folder: check only)" : "");
+    if (installed && upd_needs_rebuild()) { if (on) upd_rebuild_pending = 1; else upd_rebuild(); }
+    if (on) { upd_state = 1; uintptr_t t = _beginthreadex(NULL, 0, upd_worker, NULL, 0, NULL); if (t) CloseHandle((HANDLE)t); else upd_state = 4; }
+}
+/* Starts the new launcher off the UI thread: antivirus can hold a fresh exe's first start for many seconds. */
+static wchar_t upd_cmd[65536]; static volatile LONG upd_launched;   /* 1 started, 2 failed */
+static unsigned __stdcall upd_relaunch(void *arg) {
+    (void)arg; STARTUPINFOW si = {0}; PROCESS_INFORMATION pi = {0}; si.cb = sizeof si;
+    BOOL ok = CreateProcessW(NULL, upd_cmd, NULL, NULL, FALSE, 0, NULL, appdir, &si, &pi);
+    if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); upd_log("update: restarted as %ls", upd_cmd); }
+    else upd_log("update: installed, but the new launcher could not start (error %lu)", (unsigned long)GetLastError());
+    InterlockedExchange(&upd_launched, ok ? 1 : 2); return 0;
+}
+/* Timer hook (every 500 ms). */
+static void upd_poll(void) {
+    if (upd_old_left && upd_old_left < 40) { upd_old_left++; if (!upd_cleanup(appdir)) upd_old_left = 0; }   /* the old launcher is still closing */
+    LONG st = upd_state; wchar_t m[96], w[32]; MultiByteToWideChar(CP_UTF8, 0, upd_version, -1, w, 32);
+    if (upd_rebuild_pending && !busy && !game_process && (st == 0 || st == 4 || ((st == 1 || st == 2) && GetTickCount() - upd_start_tick > 20000))) upd_rebuild();
+    if (st == 2 && !upd_shown && !busy) { swprintf(m, 96, L"Updating to v%ls…", w); notice(m); upd_shown = 1; }
+    if (st == 6) {   /* restarting */
+        if (upd_launched == 1) DestroyWindow(mainwindow);
+        else if (upd_launched == 2) { swprintf(m, 96, L"Updated to v%ls. Restart the launcher to use it.", w); notice(m); upd_state = 4; }
+        return;
+    }
+    if (st != 3 || busy || game_process || !IsWindowEnabled(mainwindow)) return;
+    upd_state = 5;
+    swprintf(m, 96, L"Updating to v%ls…", w); notice(m); UpdateWindow(mainwindow);
+    int ok = upd_apply(upd_root, appdir); wchar_t dir[32768]; join(dir, store, L"update"); remove_tree(dir);
+    if (!ok) { status_text[0] = 0; InvalidateRect(mainwindow, NULL, FALSE); upd_state = 4; return; }   /* a pending rebuild starts on the next tick */
+    upd_command(upd_cmd, 65536, appdir, SH_VERSION); upd_state = 6;
+    uintptr_t t = _beginthreadex(NULL, 0, upd_relaunch, NULL, 0, NULL); if (t) CloseHandle((HANDLE)t); else upd_relaunch(NULL);
+}
+
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_SIZE: resize_buffers(LOWORD(lp), HIWORD(lp)); InvalidateRect(w, NULL, FALSE); return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: { PAINTSTRUCT ps; HDC dc = BeginPaint(w, &ps); render(); BitBlt(dc, 0, 0, W_, H_, memdc, 0, 0, SRCCOPY); EndPaint(w, &ps); return 0; }
     case WM_KEYDOWN: key((int)wp); return 0;
-    case WM_TIMER: if (wp == 1) pad_poll(); else poll_work(); return 0;
+    case WM_TIMER: if (wp == 1) pad_poll(); else { poll_work(); upd_poll(); } return 0;
     case WM_MOUSEMOVE: { int y = (short)HIWORD(lp), x = (short)LOWORD(lp); for (int i = 0; i < nrows; i++) if (x >= row_x0 && x < row_x1 && y >= row_y[i] && y < row_y[i] + row_h && sel != i && page != P_SETUP) { sel = i; InvalidateRect(w, NULL, FALSE); } return 0; }
     case WM_LBUTTONUP: case WM_RBUTTONUP: {
         int y = (short)HIWORD(lp), x = (short)LOWORD(lp);
         if (m == WM_RBUTTONUP) { back(); InvalidateRect(w, NULL, FALSE); return 0; }
         for (int i = 0; i < nrows; i++) if (x >= row_x0 && x < row_x1 && y >= row_y[i] && y < row_y[i] + row_h) {
-            sel = i; Row r[16]; rows(r); if (r[i].value) { int vx1 = row_x1 - (int)(56 * S), vx0 = vx1 - (int)(240 * S); change(x < (vx0 + vx1) / 2 ? -1 : 1); } else activate(); status_text[0] = 0; InvalidateRect(w, NULL, FALSE); }
+            unsigned before = notice_serial; sel = i; Row r[16]; rows(r); if (r[i].value && !folder_row(i)) { int vx1 = row_x1 - (int)(56 * S), vx0 = vx1 - (int)(240 * S); change(x < (vx0 + vx1) / 2 ? -1 : 1); } else activate(); if (notice_serial == before) status_text[0] = 0; InvalidateRect(w, NULL, FALSE); }
         return 0; }
     case WM_MOUSEWHEEL: key(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? VK_UP : VK_DOWN); return 0;
     case WM_GETMINMAXINFO: { MINMAXINFO *mm = (MINMAXINFO *)lp; mm->ptMinTrackSize.x = 760; mm->ptMinTrackSize.y = 500; return 0; }
-    case WM_CLOSE: if (busy == 2 && MessageBoxW(w, L"Your game is still being built. Close anyway? The build continues next time.", APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return 0; DestroyWindow(w); return 0;
+    case WM_CLOSE: if (busy == 3 && MessageBoxW(w, L"Your game is still being moved. Close anyway? It stays in its old folder.", APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+        if (busy == 2 && MessageBoxW(w, L"Your game is still being built. Close anyway? The build continues next time.", APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return 0; DestroyWindow(w); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(w, m, wp, lp);
@@ -814,6 +1436,7 @@ static void report_problem(void) {
 }
 static int render_preview(int pg, const wchar_t *out) {
     page = pg; sel = _wtoi(_wgetenv(L"SH_PREVIEW_SEL") ? _wgetenv(L"SH_PREVIEW_SEL") : L"0"); installed = 1; resize_buffers(1000, 640);
+    if (pg == P_ACH) ach_load();
     if (pg == P_SETUP) { busy = 2; build_percent = 42; notice(L"Building your native game: 42% - keep this window open"); }
     render(); Image im = {(unsigned)W_, (unsigned)H_, px}; return save_bmp(out, &im) ? 0 : 1;
 }
@@ -823,11 +1446,21 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     GetModuleFileNameW(NULL, appdir, 32768); PathRemoveFileSpecW(appdir);
     int argc; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    wchar_t local[MAX_PATH]; SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, local); join(store, local, L"ShaolinRecomp");
-    for (int i = 1; i < argc - 1; i++) if (!wcscmp(argv[i], L"--data-root")) wcscpy(store, argv[i + 1]);
-    ensure(store); join(ini, store, L"launcher.ini"); load_settings(); refresh_install_state(); load_logo();
+    wchar_t local[MAX_PATH]; SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, local); join(default_store, local, L"ShaolinRecomp");
+    wcscpy(store, default_store);
+    { wchar_t chosen[32768]; if (read_folder_choice(chosen)) { wcscpy(store, chosen); store_missing = !is_dir(store); } }   /* Install folder / Game folder */
+    for (int i = 1; i < argc - 1; i++) if (!wcscmp(argv[i], L"--data-root")) { wcscpy(store, argv[i + 1]); store_missing = 0; }
+    if (!store_missing) ensure(store); join(ini, store, L"launcher.ini"); load_settings(); refresh_install_state(); load_logo();
+    { int r = upd_cli(argc, argv); if (r >= 0) return r; }   /* automatic updates: cleanup, headless test switches */
+    /* --test-move <from> <to> [copy]: the Game folder move without a window (tests). */
+    for (int i = 1; i < argc - 2; i++) if (!wcscmp(argv[i], L"--test-move")) {
+        move_test = 1; wcscpy(move_from, argv[i + 1]); wcscpy(move_to, argv[i + 2]); move_created = !is_dir(move_to); ensure(move_to);
+        unsigned r = move_worker(i + 3 < argc && !wcscmp(argv[i + 3], L"copy") ? (void *)1 : NULL);
+        FILE *f = _wfopen(L"test-move.txt", L"wb"); if (f) { fprintf(f, "result=%u percent=%d\n", r, build_percent); fclose(f); } return (int)r;
+    }
     for (int i = 1; i < argc - 2; i++) if (!wcscmp(argv[i], L"--render-preview")) return render_preview(_wtoi(argv[i + 1]), argv[i + 2]);
     page = installed ? P_MAIN : P_IMPORT;
+    if (store_missing) { wchar_t m[600]; swprintf(m, 600, L"Your game folder %ls can't be found. Connect its drive and restart, or choose Install folder.", store); notice(m); }
     if (!installed && disc_present) { page = P_INSTALL; notice(L"Your disc is installed but the native game isn't built yet: choose Rebuild game."); }
     HMODULE xi = LoadLibraryW(L"xinput1_4.dll"); if (!xi) xi = LoadLibraryW(L"xinput9_1_0.dll");
     if (xi) xinput_get = (DWORD (WINAPI *)(DWORD, XS *))(void *)GetProcAddress(xi, "XInputGetState");
@@ -839,8 +1472,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmdline, int show) {
     BOOL dark = TRUE; DwmSetWindowAttribute(mainwindow, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
     COLORREF cap = RGB(60, 8, 6); DwmSetWindowAttribute(mainwindow, 35 /* DWMWA_CAPTION_COLOR */, &cap, sizeof cap);
     ShowWindow(mainwindow, show); SetTimer(mainwindow, 1, 30, NULL); SetTimer(mainwindow, 2, 500, NULL);
+    upd_begin(argc, argv);   /* rebuild after an update, background update check */
     /* --play: start the game straight away (tests, desktop shortcuts). */
-    for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--play") && installed) play();
+    for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--play") && installed) play(0);
     /* --setup: run first-time setup for a folder that already holds the disc image (tests). */
     for (int i = 1; i < argc; i++) if (!wcscmp(argv[i], L"--setup") && disc_present && !installed) start_setup(0);
     MSG msg; while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
