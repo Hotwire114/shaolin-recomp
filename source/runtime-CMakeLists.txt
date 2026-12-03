@@ -748,7 +748,7 @@ endif()
 # 60 FPS (shaolin_pc.c): 60 Hz guest timing, the battle engine's own every-VBlank mode,
 # and the cycle-scale gate. Generated callers of the frame-interval setter live in other
 # objects (overlays, dispatch), so --wrap reaches them.
-target_sources(sh-game PRIVATE shaolin_pc.c pc_menu.c sh_window.cpp sh_camera.c sh_ghost.c sh_fgkey.c sh_hdart.c sh_villagers.c sh_mainmenu.c sh_achievements.c sh_bossstyle.c)
+target_sources(sh-game PRIVATE shaolin_pc.c pc_menu.c sh_window.cpp sh_camera.c sh_ghost.c sh_fgkey.c sh_hdart.c sh_villagers.c sh_mainmenu.c sh_achievements.c sh_bossstyle.c sh_lifebar.c)
 target_include_directories(sh-game PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
 target_link_options(sh-game PRIVATE "-Wl,--wrap=psx_video_timing_set_pal"
   "-Wl,--wrap=func_8003AD9C" "-Wl,--wrap=func_8003F920" "-Wl,--wrap=psx_guest_cycle_scale_vblank"

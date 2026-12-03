@@ -47,6 +47,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 - **HD HUD and lettering.** Text, icons and HUD frames are redrawn smooth at your resolution, and painted art like the portraits is smoothed. **Original** brings back the PlayStation's pixels.
 - **No more swimming textures.** Wall and floor textures stay put as the camera moves, instead of bending like they did on the PS1.
 - **Smooth shadows.** Rounded shadow edges instead of blocky steps, in the story and in fights.
+- **Lifebar colour.** Keep the game's green lifebars or make them red, blue, pink, yellow, orange, purple, cyan or white (**Options > Lifebar colour**). Online, everyone sees their own choice.
 
 ### Multiplayer and online
 - **Up to 8 players.** The game's own VS. FOUR PLAYERS and VS. EIGHT PLAYERS work as they did with multitaps on the PlayStation. Plug in up to four controllers and each one is its own player; any seat nobody takes is played by the computer.
@@ -59,7 +60,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 - **Cheats** (all off to start): unlimited vitality, unlimited endurance, max money, max level and stats, and **all characters in Versus**.
 
 ### Achievements
-- **21 achievements, 435 points.** Start a story, buy your first meal at a restaurant, sleep at an inn 10 times, grow up, reach level 15 and 30, fill your purse (1,000 and 9,999 copper), reach the Black Lotus Temple, beat Bao Shan Mei, take the dark path at the end of the T'ai Chi Chuan story, finish the story in each of the six schools (and all six), win a Versus fight, win an eight-fighter fight and fight online. A small card at the top left of the game shows each one as you earn it (it waits until a fight is over), and **Pop-ups** under **Achievements** in the launcher turns the cards off. **Achievements** in the launcher lists them all with your progress. Story achievements count only with the story cheats off. They're kept in `achievements.ini` in the game folder, and `achievements.json` there lists them with their points for other launchers.
+- **22 achievements, 460 points.** Start a story, buy your first meal at a restaurant, sleep at an inn 10 times, grow up, reach level 15 and 30, fill your purse (1,000 and 9,999 copper), reach the Black Lotus Temple, beat Bao Shan Mei, take the dark path at the end of the T'ai Chi Chuan story, finish a story, finish it in each of the six schools (and all six), win a Versus fight, win an eight-fighter fight and fight online. A small card at the top left of the game shows each one as you earn it (it waits until a fight is over), and **Pop-ups** under **Achievements** in the launcher turns the cards off. **Achievements** in the launcher lists them all with your progress. Story achievements count only with the story cheats off. They're kept in `achievements.ini` in the game folder, and `achievements.json` there lists them with their points for other launchers.
 
 ### Quality of life
 - **PC OPTIONS** inside the game's own Option menu, in the game's font. Frame rate, screen, resolution, filter, HUD and loading, all applied without leaving the game.
@@ -92,6 +93,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 | `source/sh_mainmenu.c` | The main menu's ONLINE and QUIT rows and camera question, drawn with the game's own letters and font; online, the way straight to Versus and no way back out. |
 | `source/pc_menu.c` | The PC OPTIONS page inside the game. |
 | `source/sh_achievements.c`, `sh_achievements.h` | Achievements: what the game is watched for, the banner, and `achievements.ini` / `achievements.json` (the list and points are shared with the launcher). |
+| `source/sh_lifebar.c` | The lifebar colour: recolours the lifebars' two shaded quads while the GPU draws them, then puts the game's memory back. |
 | `source/sh_bossstyle.c`, `tools/make_boss_art.py`, `art/` | The BOSS style in Versus: the seventh icon and its picture, and the fight taking the bosses' style. `make_boss_art.py` turns the two pictures in `art/` into `source/sh_boss_art.h`. |
 | `source/runtime-CMakeLists.txt` | Builds the game; patches copies of the runtime's GPU and renderer files (widescreen HUD, HD HUD, smooth shadows, menu sides) and, for player builds, leaves out the developer debug port. |
 | `tools/stage_overlay_toolchain.py` | Lets the game compile code it loads later, using the tools setup installed. |

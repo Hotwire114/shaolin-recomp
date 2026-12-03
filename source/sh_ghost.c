@@ -114,6 +114,8 @@ void sh_mm_restore(void);
 void sh_boss_node(uint32_t addr, uint32_t wc);   /* sh_bossstyle.c: the seventh style icon */
 void sh_boss_restore(void);
 void sh_boss_end(void);
+void sh_lifebar_node(uint32_t addr, uint32_t wc);   /* sh_lifebar.c: the lifebar colour */
+void sh_lifebar_restore(void);
 
 void __real_gpu_ws_end_linked_list(void);
 void __wrap_gpu_ws_end_linked_list(void) {
@@ -122,6 +124,7 @@ void __wrap_gpu_ws_end_linked_list(void) {
     __real_gpu_ws_end_linked_list();
     sh_mm_restore();
     sh_boss_restore();
+    sh_lifebar_restore();
     if (g_psx_ram && rank > 64u) {                               /* the big ordering table */
         const uint32_t end = rank < POLY_RANKS ? rank : POLY_RANKS;
         uint32_t world = 0;
@@ -147,6 +150,7 @@ void __wrap_gpu_set_gp0_linked_list_node(uint32_t addr, uint32_t word_count) {
     }
     sh_mm_node(addr, word_count);
     sh_boss_node(addr, word_count);
+    sh_lifebar_node(addr, word_count);
     { const uint32_t p = drop_feedback(addr, word_count);
       if (rank < POLY_RANKS) s_polys[rank] = (uint16_t)(s_polys[rank] + p > 0xFFFFu ? 0xFFFFu : s_polys[rank] + p); }
     const int player = g_sh_camera_third ? g_sh_player_slot : 0;   /* always with the third-person camera */

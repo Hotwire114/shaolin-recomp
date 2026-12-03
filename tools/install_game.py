@@ -20,8 +20,8 @@ import setup_report
 EXE_NAME = 'SLES_016.58'
 EXE_HASH = '00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b'
 FRAMEWORK_REVISION = '7b3b1ea2869721d9d1fe546778952db3820c077d'
-BUILD_ID = 'sh-pc-1.24'   # bump with any change that needs every player's game rebuilt
-SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c', 'sh_achievements.c', 'sh_achievements.h', 'sh_bossstyle.c', 'sh_boss_art.h']
+BUILD_ID = 'sh-pc-1.26'   # bump with any change that needs every player's game rebuilt
+SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c', 'sh_achievements.c', 'sh_achievements.h', 'sh_bossstyle.c', 'sh_boss_art.h', 'sh_lifebar.c']
 
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--data-root', type=pathlib.Path, required=True)

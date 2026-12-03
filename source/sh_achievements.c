@@ -242,6 +242,7 @@ static int jun_adult(void) {
 void sh_ach_vblank(void) {
     if (!g_psx_ram) return;
     load();
+    if (schools && !unlocked[SH_A_STORY_END]) unlock(SH_A_STORY_END);   /* a story finished before 1.1.1 */
     const uint32_t mod = rd32(MODULE);
     if (mod != logged_module) { fprintf(stdout, "shaolin: module %02X\n", mod); fflush(stdout); logged_module = mod; }
     if (mod == 0x10u) title_cursor = rd8(0x001DC2ECu);   /* the title menu's cursor (sub-module 0x31) */
@@ -274,6 +275,7 @@ void sh_ach_vblank(void) {
             const int school = rd8(REC + 0x0C);
             if (school < 6) {
                 schools |= 1 << school; save();
+                unlock(SH_A_STORY_END);
                 unlock(SH_A_SCHOOL_0 + school);
                 if (schools == 63) unlock(SH_A_ALL_SCHOOLS);
             }

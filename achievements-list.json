@@ -1,0 +1,31 @@
+{
+    "format": 1,
+    "game": "shaolin-recomp",
+    "source": "events",
+    "console": "ps1",
+    "versions": ">=1.1.1",
+    "achievements": [
+        {"id": 1, "title": "A New Path", "description": "Begin a story at any temple.", "points": 5, "type": "progression", "event": "story_start"},
+        {"id": 2, "title": "First Meal", "description": "Buy a meal at a restaurant in the story.", "points": 5, "event": "first_meal"},
+        {"id": 3, "title": "Well Rested", "description": "Sleep at an inn 10 times.", "points": 10, "event": "inn_10"},
+        {"id": 4, "title": "Rising Student", "description": "Reach level 15 in a story.", "points": 10, "event": "level_15"},
+        {"id": 5, "title": "Seasoned Fighter", "description": "Reach level 30 in a story.", "points": 25, "event": "level_30"},
+        {"id": 6, "title": "Heavy Purse", "description": "Carry 1,000 copper in a story.", "points": 10, "event": "copper_1000"},
+        {"id": 7, "title": "Full Purse", "description": "Carry 9,999 copper, the most a purse holds.", "points": 25, "event": "copper_9999"},
+        {"id": 8, "title": "Coming of Age", "description": "Grow up: become an adult in a story.", "points": 10, "type": "progression", "event": "coming_of_age"},
+        {"id": 9, "title": "Curse You!", "description": "Defeat Bao Shan Mei, Han Lao Tai's follower, in the Jeet Kune Do story.", "points": 10, "event": "curse_you"},
+        {"id": 10, "title": "Enter the Black Lotus", "description": "Reach the Black Lotus Temple, Han Lao Tai's stronghold, in any story.", "points": 10, "type": "progression", "event": "black_lotus"},
+        {"id": 11, "title": "The Fall of a Hero", "description": "Join Han Lao Tai at the end of the T'ai Chi Chuan story.", "points": 25, "type": "missable", "event": "fall_of_hero"},
+        {"id": 12, "title": "The Story Ends", "description": "Finish the story in any school.", "points": 25, "type": "win", "event": "story_end"},
+        {"id": 13, "title": "Shaolin", "description": "Finish the story as a Shaolin student.", "points": 25, "event": "school_shaolin"},
+        {"id": 14, "title": "Jeet Kune Do", "description": "Finish the story as a Jeet Kune Do student.", "points": 25, "event": "school_jkd"},
+        {"id": 15, "title": "T'ai Chi Chuan", "description": "Finish the story as a T'ai Chi Chuan student.", "points": 25, "event": "school_taichi"},
+        {"id": 16, "title": "Eight Extremities", "description": "Finish the story as an Eight Extremities Fist student.", "points": 25, "event": "school_bajiquan"},
+        {"id": 17, "title": "Hung Gar", "description": "Finish the story as a Hung Gar student.", "points": 25, "event": "school_hunggar"},
+        {"id": 18, "title": "Drunken Boxing", "description": "Finish the story as a Drunken Boxing student.", "points": 25, "event": "school_drunken"},
+        {"id": 19, "title": "Way of the Fist", "description": "Finish the story in all six schools.", "points": 50, "event": "all_schools"},
+        {"id": 20, "title": "First Victory", "description": "Win a Versus fight.", "points": 5, "event": "vs_win"},
+        {"id": 21, "title": "Last One Standing", "description": "Win an eight-fighter Versus fight.", "points": 25, "event": "vs_eight"},
+        {"id": 22, "title": "Online Fighter", "description": "Finish an online fight.", "points": 10, "bonus": true, "event": "online"}
+    ]
+}

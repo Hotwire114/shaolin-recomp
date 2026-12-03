@@ -29,7 +29,7 @@
 #include "report_zip.h"
 #include <wincodec.h>
 
-#define SH_VERSION "1.1.0"
+#define SH_VERSION "1.1.1"
 #define APP_TITLE L"Way of the Fist — Shaolin native recomp"
 #define EXE_HASH "00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b"
 
@@ -57,6 +57,7 @@ static int opt_fast_loading = 1;
 static int opt_hud = 1;         /* HD HUD and text */
 static int opt_camera = 0;      /* story fields: 0 top-down, 1 third person; the game asks on NEW GAME / CONTINUE and saves it here */
 static int opt_shadow = 1;      /* smooth shadow edges (story and fights) */
+static int opt_lifebar = 0;     /* lifebar colour (SHAOLIN_LIFEBAR, sh_lifebar.c); 0 = the game's green */
 static int opt_mouse = 1;       /* mouse in the game's menus */
 static int opt_ach_popups = 1;  /* the game's achievement card (SHAOLIN_ACH_POPUPS) */
 static int opt_keys = 0;        /* keyboard: 0 PC layout, 1 classic (runtime default), 2 custom (keybinds.ini left alone) */
@@ -79,6 +80,9 @@ static const wchar_t *aspect_names[] = {L"4:3", L"16:9 widescreen", L"21:9 ultra
 static const char *aspect_values[] = {"4:3", "16:9", "21:9"};
 static const wchar_t *aa_names[] = {L"Off", L"FXAA", L"FXAA HQ"};
 static const char *aa_values[] = {"off", "fxaa", "fxaa_hq"};
+#define LIFEBAR_N 9
+static const wchar_t *lifebar_names[LIFEBAR_N] = {L"Green", L"Red", L"Blue", L"Pink", L"Yellow", L"Orange", L"Purple", L"Cyan", L"White"};
+static const wchar_t *lifebar_values[LIFEBAR_N] = {L"green", L"red", L"blue", L"pink", L"yellow", L"orange", L"purple", L"cyan", L"white"};
 
 static void join(wchar_t *d, const wchar_t *a, const wchar_t *b) { swprintf(d, 32768, L"%ls\\%ls", a, b); }
 static int exists(const wchar_t *p) { DWORD a = GetFileAttributesW(p); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
@@ -97,6 +101,7 @@ static void load_settings(void) {
     opt_hud = GetPrivateProfileIntW(L"options", L"hud_upscale", 1, ini) ? 1 : 0;
     opt_camera = GetPrivateProfileIntW(L"options", L"camera", 0, ini) ? 1 : 0;
     opt_shadow = GetPrivateProfileIntW(L"options", L"smooth_shadows", 1, ini) ? 1 : 0;
+    opt_lifebar = (int)(GetPrivateProfileIntW(L"options", L"lifebar_colour", 0, ini) % LIFEBAR_N);
     opt_mouse = GetPrivateProfileIntW(L"options", L"mouse", 1, ini) ? 1 : 0;
     opt_ach_popups = GetPrivateProfileIntW(L"options", L"achievement_popups", 1, ini) ? 1 : 0;
     opt_keys = GetPrivateProfileIntW(L"options", L"keyboard", 0, ini) % 3;
@@ -107,7 +112,7 @@ static void save_settings(void) {
 #define W_(k, x) swprintf(v, 16, L"%d", x); WritePrivateProfileStringW(L"options", k, v, ini);
     W_(L"frame_rate", opt_fps) W_(L"resolution", opt_res) W_(L"window", opt_window)
     W_(L"filter", opt_filter) W_(L"antialiasing", opt_aa) W_(L"vsync", opt_vsync) W_(L"aspect", opt_aspect) W_(L"fast_loading", opt_fast_loading)
-    W_(L"hud_upscale", opt_hud) W_(L"smooth_shadows", opt_shadow)
+    W_(L"hud_upscale", opt_hud) W_(L"smooth_shadows", opt_shadow) W_(L"lifebar_colour", opt_lifebar)
     W_(L"mouse", opt_mouse) W_(L"keyboard", opt_keys) W_(L"achievement_popups", opt_ach_popups)
 #undef W_
     for (int i = 0; i < CH_COUNT; i++) WritePrivateProfileStringW(L"cheats", cheat_keys[i], cheat[i] ? L"1" : L"0", ini);
@@ -571,6 +576,7 @@ static void play(int online) {
     opt_camera = GetPrivateProfileIntW(L"options", L"camera", 0, ini) ? 1 : 0;   /* the game's last answer */
     SetEnvironmentVariableW(L"SHAOLIN_CAMERA", opt_camera ? L"third" : L"original");
     SetEnvironmentVariableW(L"SHAOLIN_SHADOWS", opt_shadow ? L"smooth" : L"original");
+    SetEnvironmentVariableW(L"SHAOLIN_LIFEBAR", lifebar_values[opt_lifebar]);   /* only the picture: fine online */
     SetEnvironmentVariableW(L"SHAOLIN_MOUSE", opt_mouse ? L"1" : L"0");
     SetEnvironmentVariableW(L"SHAOLIN_ACH_POPUPS", opt_ach_popups ? L"1" : L"0");
     wchar_t asp[16]; MultiByteToWideChar(CP_UTF8, 0, aspect_values[opt_aspect], -1, asp, 16); SetEnvironmentVariableW(L"SHAOLIN_ASPECT", asp);
@@ -669,6 +675,7 @@ static int rows(Row *r) {
         r[n++] = (Row){L"Aspect ratio", aspect_names[opt_aspect]}; r[n++] = (Row){L"Display", window_names[opt_window]};
         r[n++] = (Row){L"Texture filter", filter_names[opt_filter]};
         r[n++] = (Row){L"Anti-aliasing", aa_names[opt_aa]}; r[n++] = (Row){L"HUD and text", opt_hud ? L"HD" : L"Original"};
+        r[n++] = (Row){L"Lifebar colour", lifebar_names[opt_lifebar]};
         r[n++] = (Row){L"Shadows", opt_shadow ? L"Smooth" : L"Original"};
         r[n++] = (Row){L"V-Sync", opt_vsync ? L"On" : L"Off"};
         r[n++] = (Row){L"Fast loading", opt_fast_loading ? L"On" : L"Off"}; r[n++] = (Row){L"Back", NULL}; break;
@@ -690,10 +697,12 @@ static const wchar_t *help_for(void) {
         case 5: return L"Smooths jagged polygon edges. FXAA HQ is sharper and costs a little more.";
         case 6: return opt_hud ? L"Letters, HUD, icons and painted portraits drawn smooth at your resolution. The 3D keeps your filter."
                                : L"The PlayStation's own pixels for letters, the HUD and portraits.";
-        case 7: return opt_shadow ? L"Shadows get smooth, rounded edges at your resolution, in the story and in fights."
+        case 7: return opt_lifebar ? L"The colour of the lifebars in fights. Online, the others see their own choice."
+                                   : L"The colour of the lifebars in fights: the game's own green.";
+        case 8: return opt_shadow ? L"Shadows get smooth, rounded edges at your resolution, in the story and in fights."
                                   : L"The PlayStation's own blocky shadow edges.";
-        case 8: return L"Matches frames to your display to stop tearing.";
-        case 9: return L"Loads finish much sooner. Fights, movies and music still play at normal speed.";
+        case 9: return L"Matches frames to your display to stop tearing.";
+        case 10: return L"Loads finish much sooner. Fights, movies and music still play at normal speed.";
     }
     if (page == P_CONTROLS) switch (sel) {
         case 0: return opt_keys == 0 ? L"WASD move, K/Enter X, L O, J Square, I/Backspace Triangle, U O Y P shoulders, Esc Start."
@@ -735,8 +744,9 @@ static void change(int dir) {
     }
     if (page == P_ACH) { if (sel == ACH_SHOWN) { opt_ach_popups = !opt_ach_popups; save_settings(); } (void)dir; return; }
     if (page != P_OPTIONS) return;
-    int *v[] = {&opt_fps, &opt_res, &opt_aspect, &opt_window, &opt_filter, &opt_aa, &opt_hud, &opt_shadow, &opt_vsync, &opt_fast_loading}; int m[] = {2, 5, 3, 3, 3, 3, 2, 2, 2, 2};
-    if (sel < 10) { *v[sel] = (*v[sel] + (dir > 0 ? 1 : m[sel] - 1)) % m[sel]; save_settings(); }
+    int *v[] = {&opt_fps, &opt_res, &opt_aspect, &opt_window, &opt_filter, &opt_aa, &opt_hud, &opt_lifebar, &opt_shadow, &opt_vsync, &opt_fast_loading};
+    int m[] = {2, 5, 3, 3, 3, 3, 2, LIFEBAR_N, 2, 2, 2};
+    if (sel < 11) { *v[sel] = (*v[sel] + (dir > 0 ? 1 : m[sel] - 1)) % m[sel]; save_settings(); }
 }
 static void back(void) {
     if (page == P_OPTIONS || page == P_INSTALL || page == P_CHEATS || page == P_CONTROLS || page == P_ACH) {
@@ -763,7 +773,7 @@ static void activate(void) {
     case P_ACH: if (sel == ACH_SHOWN) { opt_ach_popups = !opt_ach_popups; save_settings(); } else if (sel > ACH_SHOWN) back(); break;
     case P_CONTROLS: if (sel == 3) back(); else if (sel == 1) edit_keys(); else change(1); break;
     case P_CHEATS: if (sel == CH_COUNT) back(); else change(1); break;
-    case P_OPTIONS: if (sel == 10) back(); else change(1); break;
+    case P_OPTIONS: if (sel == 11) back(); else change(1); break;
     case P_INSTALL:
         if (sel == 0) start_setup(1);
         else if (sel == 1) find_game();
@@ -930,8 +940,8 @@ static void render(void) {
 
     /* menu panel: black lacquer with a double gold rule, full column width */
     Row r[16]; nrows = rows(r);
-    int longp = nrows > 4, tall = nrows > 9;   /* tall: the eleven-row Options page, kept clear of the help line */
-    row_h = (int)((nrows > 10 ? 22 : tall ? 26 : longp ? 30 : 40) * S);
+    int longp = nrows > 4, tall = nrows > 9;   /* tall: the twelve-row Options page, kept clear of the help line */
+    row_h = (int)((nrows > 11 ? 20 : nrows > 10 ? 22 : tall ? 26 : longp ? 30 : 40) * S);
     int pad = (int)(14 * S), ph = nrows * row_h + 2 * pad, py = y;
     blend_rect(colx, py, COL, ph, RGBX(16, 2, 2), 190);
     frame_rect(colx, py, COL, ph, gold, 200, 1);
