@@ -29,7 +29,7 @@
 #include "report_zip.h"
 #include <wincodec.h>
 
-#define SH_VERSION "1.1.1"
+#define SH_VERSION "1.1.2"
 #define APP_TITLE L"Way of the Fist — Shaolin native recomp"
 #define EXE_HASH "00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b"
 

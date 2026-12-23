@@ -20,8 +20,8 @@ import setup_report
 EXE_NAME = 'SLES_016.58'
 EXE_HASH = '00f84ef128796f4e6d518112ebb43ab60fefdeaadccf6dfc8d1167c4d77f249b'
 FRAMEWORK_REVISION = '7b3b1ea2869721d9d1fe546778952db3820c077d'
-BUILD_ID = 'sh-pc-1.26'   # bump with any change that needs every player's game rebuilt
-SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c', 'sh_achievements.c', 'sh_achievements.h', 'sh_bossstyle.c', 'sh_boss_art.h', 'sh_lifebar.c']
+BUILD_ID = 'sh-pc-1.27'   # bump with any change that needs every player's game rebuilt
+SOURCES = ['shaolin_pc.c', 'pc_menu.c', 'sh_window.cpp', 'sh_camera.c', 'sh_ghost.c', 'sh_fgkey.c', 'sh_hdart.c', 'sh_villagers.c', 'sh_mainmenu.c', 'sh_achievements.c', 'sh_achievements.h', 'sh_bossstyle.c', 'sh_boss_art.h', 'sh_lifebar.c', 'sh_pgo.c']
 
 ap = argparse.ArgumentParser(description=__doc__)
 ap.add_argument('--data-root', type=pathlib.Path, required=True)
@@ -234,6 +234,10 @@ renderer="opengl"
                      '-DCMAKE_C_COMPILER=' + str(toolbin / ('clang' + X)), '-DCMAKE_CXX_COMPILER=' + str(toolbin / ('clang++' + X)),
                      '-DPSXRECOMP_ROOT=' + str(framework), '-DSH_PRIVATE_ROOT=' + str(private), '-DPSX_DEPS_OFFLINE=ON',
                      '-DPython3_EXECUTABLE=' + PYTHON, '-DPSX_PYTHON=' + PYTHON, '-DPSX_ENABLE_VULKAN=OFF']
+        # ThinLTO backend jobs (about 1 GB each; the result is the same for any number) and the speed profile.
+        configure.append('-DSH_LINK_JOBS=' + str(max(1, min(8, JOBS // 2))))
+        profile_data = package / 'recipe/game.profdata'
+        if profile_data.is_file(): configure.append('-DSH_PGO_USE=' + profile_data.as_posix())
         status(f'{label} ({JOBS} jobs) - keep this window open', lo)
         run(configure, env=env)
         progress = NinjaProgress(store / 'build.log', lo + 1, hi, label); progress.start()

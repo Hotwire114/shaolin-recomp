@@ -49,8 +49,8 @@ if(_sh_at LESS 0)
 endif()
 string(REPLACE "const int TL_PRESENT_EVERY = 30;" "const int TL_PRESENT_EVERY = 3;" _sh_main "${_sh_main}")
 # Player builds (SH_DEV_BUILD off, the default; private/dev.sh turns it on): no localhost debug
-# port (debug_server_init returns where it would if the port were taken, the path a second
-# game instance takes) and the runtime's live rendering A/B keys 0-9 are not read (the number
+# port (debug_server_init skips only its network part: socket, bind, listen and the I/O thread)
+# and the runtime's live rendering A/B keys 0-9 are not read (the number
 # keys did nothing a player would want: they changed the render scale, filters and more).
 option(SH_DEV_BUILD "Developer build: debug port 4370 and the renderer's A/B keys 0-9" OFF)
 if(NOT SH_DEV_BUILD)
@@ -68,7 +68,19 @@ if(NOT SH_DEV_BUILD)
   if(_sh_at LESS 0)
     message(FATAL_ERROR "Shaolin: runtime debug_server.c changed (listen socket)")
   endif()
-  string(REPLACE "${_sh_listen}" "    fprintf(stdout, \"psxrecomp: debug server off in this release\\n\"); return;\n${_sh_listen}" _sh_dbg "${_sh_dbg}")
+  # The rest of debug_server_init must still run. Returning before the socket (where a taken
+  # port returns) left the frame history unallocated, so debug_server_record_frame stopped
+  # advancing s_frame_count after the opening film. The runtime dates disc reads by that count,
+  # so cdrom_load_in_progress() stayed true after the first read and turbo loads (unpaced) could
+  # stay on whenever no XA audio was streaming (Atlantis's title ran 3.6x fast that way).
+  set(_sh_after "    if (!s_frame_history) {\n        s_frame_history =")
+  string(FIND "${_sh_dbg}" "${_sh_after}" _sh_end)
+  if(_sh_end LESS _sh_at)
+    message(FATAL_ERROR "Shaolin: runtime debug_server.c changed (init after the listener)")
+  endif()
+  string(SUBSTRING "${_sh_dbg}" 0 ${_sh_at} _sh_head)
+  string(SUBSTRING "${_sh_dbg}" ${_sh_end} -1 _sh_tail)
+  set(_sh_dbg "${_sh_head}    fprintf(stdout, \"psxrecomp: debug server off in this release\\n\");\n${_sh_tail}")
   file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/shaolin_debug_server.c" "${_sh_dbg}")
   target_sources(sh-game PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaolin_debug_server.c")
   set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/shaolin_debug_server.c" PROPERTIES
@@ -755,3 +767,48 @@ target_link_options(sh-game PRIVATE "-Wl,--wrap=psx_video_timing_set_pal"
   "-Wl,--wrap=func_80020AB0" "-Wl,--wrap=sio_set_pad_state_slot" "-Wl,--wrap=func_8001DADC" "-Wl,--wrap=gpu_set_gp0_linked_list_node" "-Wl,--wrap=gpu_ws_end_linked_list" "-Wl,--wrap=psx_pgxp_load" "-Wl,--wrap=psx_pgxp_cop2" "-Wl,--wrap=func_800406D8" "-Wl,--wrap=func_80020910"
   "-Wl,--wrap=func_80030734" "-Wl,--wrap=func_8003A9DC" "-Wl,--wrap=func_8003AD8C"
   "-Wl,--wrap=func_8005C728" "-Wl,--wrap=func_80014E18")
+# Speed profile (PGO): recipe/game.profdata, execution counts of the compiled code recorded
+# while playing a training build (function names, control-flow hashes and counts only: no
+# game code or data). The generated game code has the same names on every PC, so it gets the
+# whole benefit. SH_PGO_GENERATE builds the instrumented trainer instead.
+option(SH_PGO_GENERATE "Instrumented build for training the speed profile" OFF)
+set(SH_PGO_USE "" CACHE FILEPATH "Speed profile (.profdata); empty = none")
+# File-private functions are named by file name alone (not the folder each PC builds in), so
+# they match on every player's PC too.
+if(SH_PGO_GENERATE)
+  target_compile_options(sh-game PRIVATE -fprofile-generate "SHELL:-mllvm -static-func-full-module-prefix=false")
+  target_link_options(sh-game PRIVATE -fprofile-generate)
+  target_sources(sh-game PRIVATE sh_pgo.c)
+elseif(SH_PGO_USE AND EXISTS "${SH_PGO_USE}")
+  target_compile_options(sh-game PRIVATE "-fprofile-use=${SH_PGO_USE}" "SHELL:-mllvm -static-func-full-module-prefix=false"
+    -Wno-profile-instr-unprofiled -Wno-profile-instr-out-of-date -Wno-backend-plugin)
+  # A new profile at the same path must recompile everything: its hash is in every command.
+  file(SHA256 "${SH_PGO_USE}" _sh_pgo_hash)
+  string(SUBSTRING "${_sh_pgo_hash}" 0 16 _sh_pgo_hash)
+  target_compile_definitions(sh-game PRIVATE "SH_PGO_PROFILE=0x${_sh_pgo_hash}")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${SH_PGO_USE}")
+  # The linker's profile-driven function order changes on every link; off, every player's
+  # build of the same disc stays identical.
+  target_link_options(sh-game PRIVATE "-Wl,-Xlink=-call-graph-profile-sort:no")
+endif()
+# ThinLTO over the runtime and the generated game code (the same set-up as Road Rash
+# Jailbreak). SH_LINK_JOBS backend jobs; the output is the same for any number. Falls back
+# to a normal link if the compiler or linker cannot do it. The --wrap hooks above keep
+# working: lld does not let LTO inline a wrapped symbol.
+option(SH_THINLTO "Link the game with ThinLTO" ON)
+set(SH_LINK_JOBS 2 CACHE STRING "ThinLTO backend jobs")
+if(SH_THINLTO)
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS "-flto=thin")
+  set(CMAKE_REQUIRED_LINK_OPTIONS "-flto=thin" "-Wl,--thinlto-jobs=${SH_LINK_JOBS}" "-Wl,--lto-O3")
+  check_c_source_compiles("int sh_lto_probe(int x) { return x * 3; } int main(void) { return sh_lto_probe(0); }" SH_THINLTO_LINKS)
+  unset(CMAKE_REQUIRED_FLAGS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(SH_THINLTO_LINKS)
+    target_compile_options(sh-game PRIVATE -flto=thin)
+    target_link_options(sh-game PRIVATE -flto=thin "-Wl,--thinlto-jobs=${SH_LINK_JOBS}" -Wl,--lto-O3
+      "-Wl,--thinlto-cache-dir=${CMAKE_CURRENT_BINARY_DIR}/thinlto-cache")
+  else()
+    message(WARNING "ThinLTO is not available with this compiler/linker; linking without it")
+  endif()
+endif()

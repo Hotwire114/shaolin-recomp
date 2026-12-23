@@ -39,6 +39,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 ### Frame rate and speed
 - **60 Hz timing.** The European disc runs at 50 Hz; this runs it at 60 Hz, the speed of the original 60 Hz release. Menus run at 60, and fights and the story keep the game's own 30 frames a second, as on the PlayStation. **Original (50 Hz)** is one option away if you want the PAL timing back.
 - **Fights hold their speed.** Crowded four-fighter fights get extra CPU time, so they never slow down.
+- **Built for speed.** The game is compiled with link-time optimisation and a speed profile (`recipe/game.profdata`) recorded from real play, which leaves far more headroom on slower PCs.
 - **Fast loading.** Loads finish much sooner. Music and speech still play at normal speed. Can be switched off.
 
 ### Picture
@@ -97,6 +98,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 | `source/sh_bossstyle.c`, `tools/make_boss_art.py`, `art/` | The BOSS style in Versus: the seventh icon and its picture, and the fight taking the bosses' style. `make_boss_art.py` turns the two pictures in `art/` into `source/sh_boss_art.h`. |
 | `source/runtime-CMakeLists.txt` | Builds the game; patches copies of the runtime's GPU and renderer files (widescreen HUD, HD HUD, smooth shadows, menu sides) and, for player builds, leaves out the developer debug port. |
 | `tools/stage_overlay_toolchain.py` | Lets the game compile code it loads later, using the tools setup installed. |
+| `recipe/game.profdata`, `source/sh_pgo.c` | The speed profile: how often each compiled function and branch ran in a training session (function names, hashes and counts; no game code or data), and the training build's recorder. |
 | `recipe/toolkit.json` | The pinned build tools (URL, size, SHA-256). |
 | `recipe/online.json` | The pinned online components setup downloads: recomp-ui (launcher rooms), recomp-net (netplay) and retcomm-rbengine (rollback), all MIT. |
 
