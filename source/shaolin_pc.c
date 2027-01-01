@@ -28,6 +28,7 @@
 #include <string.h>
 #include <stdio.h>
 #include "cpu_state.h"
+#include "psx_cycles.h"
 
 extern uint8_t *g_psx_ram;
 extern int psx_debug_display_aspect(int num, int den, int adaptive);
@@ -180,14 +181,50 @@ void __wrap_func_8003AD9C(CPUState *cpu) {
  * adventure field ran its per-frame logic twice as often) and VSync(0) could return before
  * the next VBlank. The budget grows with the scale, so every wait ends at its VBlank again. */
 #define SH_VCOUNT 0x0006197Cu   /* VBlank count the wait compares against */
+/* 3c. Waits that only burn time. Two of the game's loops ask a register over and over until the
+ * clock has moved on: v_wait above, and the controller driver, once for every byte a pad sends
+ * (1088 cycles each, inside the VBlank interrupt; at a cycle scale of N the loop turns N times as
+ * often for it). Here the clock is moved on instead, never past the next event: the loop then
+ * finds what it waits for at its first look. What the game sees is the same: the same byte, the
+ * same VBlank. Online both machines keep the loops. SHAOLIN_WAITS: 0 none, 1 pads, 2 VSync, 3 both. */
+uint32_t sio_cycles_to_irq(uint32_t i_mask);
+uint32_t cycles_to_next_event(void);
+int psx_netplay_active(void);
+static int sh_waits(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = getenv("SHAOLIN_WAITS"); on = e && *e ? atoi(e) & 3 : 3; }
+    return psx_netplay_active() ? 0 : on;
+}
+static void sh_byte_arrives(void) {
+    if (!(sh_waits() & 1)) return;
+    const uint32_t n = sio_cycles_to_irq(0xFFFFFFFFu);     /* the byte that is under way, or its acknowledge */
+    if (n <= 2048u) psx_advance_cycles(n);
+}
+/* The driver's two callbacks (0x80067F90, 0x80067FA0) that say which byte goes out next. */
+void __real_func_80057AF0(CPUState *cpu);
+void __wrap_func_80057AF0(CPUState *cpu) { if (cpu->pc == 0u || cpu->pc == 0x80057AF0u) sh_byte_arrives(); __real_func_80057AF0(cpu); }
+void __real_func_80057F9C(CPUState *cpu);
+void __wrap_func_80057F9C(CPUState *cpu) { if (cpu->pc == 0u || cpu->pc == 0x80057F9Cu) sh_byte_arrives(); __real_func_80057F9C(cpu); }
 void __real_func_8003F920(CPUState *cpu);
+void psx_check_interrupts_at(CPUState *cpu, uint32_t resume_pc);
 void __wrap_func_8003F920(CPUState *cpu) {
     if (cpu->pc == 0u && sh_60()) {
-        cpu->gpr[5] <<= 6;   /* covers the largest scale (64) */
         /* A wait that will spin until a later VBlank gets no extra CPU budget: a scaled clock
          * would make the spin cost several times its real length and slow the whole game.
          * The gate reopens at the VBlank edge (below), for the next frame's work. */
-        if ((int32_t)sh_word(SH_VCOUNT) < (int32_t)cpu->gpr[4]) psx_guest_cycle_scale_gate_open(0);
+        if ((int32_t)sh_word(SH_VCOUNT) < (int32_t)cpu->gpr[4]) {
+            psx_guest_cycle_scale_gate_open(0);
+            /* From event to event, each interrupt handled as the loop would have. Where it goes on
+             * afterwards is the routine's first instruction, with its arguments untouched, so a
+             * save state made in here starts the wait again. */
+            if (sh_waits() & 2) while ((int32_t)sh_word(SH_VCOUNT) < (int32_t)cpu->gpr[4]) {
+                const uint32_t n = cycles_to_next_event();
+                if (n > 1200000u) break;                     /* nothing is due: leave it to the loop */
+                psx_advance_cycles(n < 16u ? 16u : n);
+                psx_check_interrupts_at(cpu, 0x8003F920u);
+            }
+        }
+        cpu->gpr[5] <<= 6;   /* covers the largest scale (64) */
     }
     __real_func_8003F920(cpu);
 }
@@ -309,6 +346,7 @@ void __real_psx_guest_cycle_scale_vblank(void);
 void sh_hdart_vblank(void);   /* sh_hdart.c */
 void sh_ach_vblank(void);     /* sh_achievements.c */
 void sh_boss_vblank(void);    /* sh_bossstyle.c */
+void sh_gauntlet_vblank(void);    /* sh_gauntlet.c */
 void __wrap_psx_guest_cycle_scale_vblank(void) {
     sh_hdart_vblank();
     sh_apply_aspect();
@@ -316,6 +354,7 @@ void __wrap_psx_guest_cycle_scale_vblank(void) {
     if (g_psx_ram) sh_apply_cheats();
     sh_ach_vblank();
     sh_boss_vblank();
+    sh_gauntlet_vblank();
     if (sh_online_session()) g_sh_camera_third = 0;   /* online: the original camera (it moves villagers) */
     if (g_psx_ram) {
         int on = sh_60();

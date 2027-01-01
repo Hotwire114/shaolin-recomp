@@ -54,6 +54,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 - **Up to 8 players.** The game's own VS. FOUR PLAYERS and VS. EIGHT PLAYERS work as they did with multitaps on the PlayStation. Plug in up to four controllers and each one is its own player; any seat nobody takes is played by the computer.
 - **Online play.** Choose **Online** in the launcher, or **ONLINE** on the game's main menu, to host a room or join one. Rooms take up to 8 players, have a ready-up and a chat, and the seats nobody fills are played by the computer. An online game goes straight to Versus Mode Select, and there's no way back to the title or the story from there. Everyone's game runs the same, so online always uses 60 Hz timing and fast loading, with no cheats.
 - **Every character online.** Online, all 57 fighters are unlocked for everyone: Jun, Alex, the masters and the people from the story.
+- **Gauntlet.** A new mode in Versus, next to VS. COMPUTER: one fight that never stops. Opponents from all over the game walk in one after another, up to three at once, with a boss on their own every tenth, and they all want you. They take turns attacking, each knock-out gives you a little health back, and it lasts until you go down. Then the game shows how many you defeated and your best so far, and you can go again or quit. Not available online.
 - **The bosses' style.** Luo Tai and the other bosses fight in a seventh style the game never lets you pick. In Versus (and online), Player Select now has a seventh icon, **BOSS**: press Right past the last style or Left past the first. Every fighter can use it. It isn't offered in the story or TIME ATTACK.
 
 ### Story
@@ -96,6 +97,7 @@ Some antivirus programs (Norton, for example) hold a newly built, unsigned exe o
 | `source/sh_achievements.c`, `sh_achievements.h` | Achievements: what the game is watched for, the banner, and `achievements.ini` / `achievements.json` (the list and points are shared with the launcher). |
 | `source/sh_lifebar.c` | The lifebar colour: recolours the lifebars' two shaded quads while the GPU draws them, then puts the game's memory back. |
 | `source/sh_bossstyle.c`, `tools/make_boss_art.py`, `art/` | The BOSS style in Versus: the seventh icon and its picture, and the fight taking the bosses' style. `make_boss_art.py` turns the two pictures in `art/` into `source/sh_boss_art.h`. |
+| `source/sh_gauntlet.c` | Gauntlet: the row in Mode Select, opponents read from your disc during the fight, who may attack when, and the ending with REPLAY and QUIT. |
 | `source/runtime-CMakeLists.txt` | Builds the game; patches copies of the runtime's GPU and renderer files (widescreen HUD, HD HUD, smooth shadows, menu sides) and, for player builds, leaves out the developer debug port. |
 | `tools/stage_overlay_toolchain.py` | Lets the game compile code it loads later, using the tools setup installed. |
 | `recipe/game.profdata`, `source/sh_pgo.c` | The speed profile: how often each compiled function and branch ran in a training session (function names, hashes and counts; no game code or data), and the training build's recorder. |

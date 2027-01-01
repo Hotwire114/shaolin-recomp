@@ -332,8 +332,10 @@ void __wrap_func_8003A9DC(CPUState *cpu) {      /* a fade; from 0x801AFF34 it is
     __real_func_8003A9DC(cpu);
 }
 void __real_func_8003AD8C(CPUState *cpu);
+void sh_gauntlet_pose_over(CPUState *cpu);      /* sh_gauntlet.c */
 void __wrap_func_8003AD8C(CPUState *cpu) {      /* frame-interval getter; the result banner calls it */
     const uint32_t ra = cpu->gpr[31];
+    if (cpu->pc == 0u || cpu->pc == 0x8003AD8Cu) sh_gauntlet_pose_over(cpu);
     if (g_psx_ram && !result_seen && ra == 0x801C6208u && rd32(MODULE) == 4u && rd32(0x001C6200u) == JAL(0x8003AD8Cu)) {
         result_seen = 1;
         const int kind = (int)cpu->gpr[22] + 1, winner = (int)cpu->gpr[17];

@@ -141,6 +141,7 @@ void __wrap_func_8005C728(CPUState *cpu) {                    /* memset; first c
 }
 
 void __real_func_80014E18(CPUState *cpu);
+void sh_gauntlet_load(void);   /* sh_gauntlet.c: who starts a Gauntlet */
 void __wrap_func_80014E18(CPUState *cpu) {                    /* load the fight's data */
     if ((cpu->pc == 0u || cpu->pc == LOAD_FN) && psel() && sh_versus_menu()) {
         const uint8_t pick = rd8(ST_PICK) | rd8(ST_LIT);      /* lit at the end: Cross was taken on BOSS */
@@ -151,6 +152,7 @@ void __wrap_func_80014E18(CPUState *cpu) {                    /* load the fight'
             }
         wr8(ST_LIT, 0); wr8(ST_PICK, 0); wr32(ST_STRUCT, 0);   /* the next Player Select starts afresh */
     }
+    if (cpu->pc == 0u || cpu->pc == LOAD_FN) sh_gauntlet_load();
     __real_func_80014E18(cpu);
 }
 

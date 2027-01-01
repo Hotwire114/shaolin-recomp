@@ -294,9 +294,10 @@ static void resize_panel(int half_w, int h) {
 void __real_func_80020AB0(CPUState *cpu);
 void sh_boss_font(CPUState *cpu);   /* sh_bossstyle.c: the name Boss */
 void sh_boss_font_ok(CPUState *cpu);
+int sh_gauntlet_font(CPUState *cpu);   /* sh_gauntlet.c: Mode Select's GAUNTLET entry; 1 = leave this text out */
 void __wrap_func_80020AB0(CPUState *cpu) {
     int fresh = cpu->pc == 0u || cpu->pc == FONT_FN;
-    if (fresh) { sh_boss_font(cpu); sh_boss_font_ok(cpu); }
+    if (fresh) { sh_boss_font(cpu); sh_boss_font_ok(cpu); if (sh_gauntlet_font(cpu)) { cpu->pc = cpu->gpr[31]; return; } }
     if (fresh && !chained && option_screen() && (cpu->gpr[7] & 0x80000000u)) {
         uint32_t text = cpu->gpr[6];
         int y = (int16_t)cpu->gpr[5];
