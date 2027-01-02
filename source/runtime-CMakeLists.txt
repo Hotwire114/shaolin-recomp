@@ -682,6 +682,35 @@ sh_patch(_sh_gpu [==[    int32_t vx[2] = { x0, x1 };
     }
     x0 = vx[0]; x1 = vx[1];
 ]==])
+# The menu of PRACTICE (sh_practice.c) at 16:9: 400 of 512 wide, so its words were held to the left, the
+# middle and the right edge, apart from its box. While it is up (sh_ws_panel), the pieces inside the box are
+# one panel in the middle, and take no part in the grouping, so the life bars above keep their edges.
+sh_patch(_sh_gpu [==[    ws_ui_group_assign(groups, ws_ui_prepass_count, ws_disp_w(),
+                       ws_auto_ui_dense, ws_auto_ui_in_place);]==]
+  [==[    extern int sh_ws_panel(int32_t *x, int32_t *y, int32_t *w, int32_t *h);
+    int32_t sh_x, sh_y, sh_w, sh_h;
+    if (!sh_ws_panel(&sh_x, &sh_y, &sh_w, &sh_h))
+        ws_ui_group_assign(groups, ws_ui_prepass_count, ws_disp_w(),
+                           ws_auto_ui_dense, ws_auto_ui_in_place);
+    else {
+        static WsUiGroupItem sh_rest[WS_UI_PREPASS_MAX];
+        static uint32_t sh_at[WS_UI_PREPASS_MAX];
+        uint32_t n = 0, first = 0xFFFFFFFFu;
+        for (uint32_t i = 0; i < ws_ui_prepass_count; i++) {
+            WsUiGroupItem *g = &groups[i];
+            if (g->x >= sh_x && g->x + g->width <= sh_x + sh_w &&
+                g->y >= sh_y && g->y + g->height <= sh_y + sh_h) {
+                if (first == 0xFFFFFFFFu) first = i;
+                g->anchor = ws_disp_w() / 2;
+                g->root = first;
+            } else { sh_at[n] = i; sh_rest[n++] = *g; }
+        }
+        ws_ui_group_assign(sh_rest, n, ws_disp_w(), ws_auto_ui_dense, ws_auto_ui_in_place);
+        for (uint32_t i = 0; i < n; i++) {
+            groups[sh_at[i]].anchor = sh_rest[i].anchor;
+            groups[sh_at[i]].root = sh_at[sh_rest[i].root];
+        }
+    }]==])
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/shaolin_gpu.c" "${_sh_gpu}")
 target_sources(sh-game PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/shaolin_gpu.c")
 set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/shaolin_gpu.c" PROPERTIES
@@ -760,14 +789,14 @@ endif()
 # 60 FPS (shaolin_pc.c): 60 Hz guest timing, the battle engine's own every-VBlank mode,
 # and the cycle-scale gate. Generated callers of the frame-interval setter live in other
 # objects (overlays, dispatch), so --wrap reaches them.
-target_sources(sh-game PRIVATE shaolin_pc.c pc_menu.c sh_window.cpp sh_camera.c sh_ghost.c sh_fgkey.c sh_hdart.c sh_villagers.c sh_mainmenu.c sh_achievements.c sh_bossstyle.c sh_lifebar.c sh_gauntlet.c)
+target_sources(sh-game PRIVATE shaolin_pc.c pc_menu.c sh_window.cpp sh_camera.c sh_ghost.c sh_fgkey.c sh_hdart.c sh_villagers.c sh_mainmenu.c sh_achievements.c sh_bossstyle.c sh_lifebar.c sh_gauntlet.c sh_practice.c)
 target_include_directories(sh-game PRIVATE "${PSXRECOMP_ROOT}/runtime/include")
 target_link_options(sh-game PRIVATE "-Wl,--wrap=psx_video_timing_set_pal"
   "-Wl,--wrap=func_8003AD9C" "-Wl,--wrap=func_8003F920" "-Wl,--wrap=psx_guest_cycle_scale_vblank"
   "-Wl,--wrap=func_80020AB0" "-Wl,--wrap=sio_set_pad_state_slot" "-Wl,--wrap=func_8001DADC" "-Wl,--wrap=gpu_set_gp0_linked_list_node" "-Wl,--wrap=gpu_ws_end_linked_list" "-Wl,--wrap=psx_pgxp_load" "-Wl,--wrap=psx_pgxp_cop2" "-Wl,--wrap=func_800406D8" "-Wl,--wrap=func_80020910"
   "-Wl,--wrap=func_80030734" "-Wl,--wrap=func_8003A9DC" "-Wl,--wrap=func_8003AD8C"
   "-Wl,--wrap=func_8005C728" "-Wl,--wrap=func_80014E18"
-  "-Wl,--wrap=func_8003F084" "-Wl,--wrap=func_800141C4" "-Wl,--wrap=func_8001D944" "-Wl,--wrap=func_8002F2A0" "-Wl,--wrap=func_8002F414"
+  "-Wl,--wrap=func_8003F084" "-Wl,--wrap=func_800141C4" "-Wl,--wrap=func_8001D944" "-Wl,--wrap=func_8002F2A0" "-Wl,--wrap=func_8002F414" "-Wl,--wrap=func_8001F80C"
   "-Wl,--wrap=func_80057AF0" "-Wl,--wrap=func_80057F9C")
 # Speed profile (PGO): recipe/game.profdata, execution counts of the compiled code recorded
 # while playing a training build (function names, control-flow hashes and counts only: no

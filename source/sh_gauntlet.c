@@ -46,6 +46,7 @@
 #include <string.h>
 #include <windows.h>
 #include "cpu_state.h"
+#include "sh_fight.h"
 
 extern uint8_t *g_psx_ram;
 int sh_online_session(void);   /* shaolin_pc.c */
@@ -154,7 +155,7 @@ typedef struct {
 } Slot;
 typedef struct {
     uint32_t magic;
-    uint8_t chosen;                             /* Mode Select stands on GAUNTLET, or its fight is on */
+    uint8_t chosen;                             /* Mode Select stands on GAUNTLET (1) or PRACTICE (2), or its fight is on */
     uint8_t phase;                              /* 0 none, 1 before the bell, 2 fighting, 3 over */
     uint8_t style, boss_wave;
     uint16_t kos, entered, wait, news_t;
@@ -175,8 +176,9 @@ _Static_assert(sizeof(State) <= 0x100, "state fits below the text lines");
 
 static uint32_t rnd(uint32_t n) { uint32_t x = ST->rng; x ^= x << 13; x ^= x >> 17; x ^= x << 5; ST->rng = x; return n ? x % n : 0; }
 static int ready(void) { return g_psx_ram && ST->magic == MAGIC; }
-int sh_gauntlet_on(void) { return ready() && ST->chosen && !sh_online_session(); }
-static int gauntlet_fight(void) { return sh_gauntlet_on() && rd8(FIGHT) == 4u && rd8(FIGHT + 2u) == 3u && rd32(N_FIGHTERS) == 4u; }
+int sh_fight_mode(void) { return ready() && !sh_online_session() ? ST->chosen : SH_MODE_NONE; }
+static int laid_fight(void) { return sh_fight_mode() && rd8(FIGHT) == 4u && rd8(FIGHT + 2u) == 3u && rd32(N_FIGHTERS) == 4u; }   /* set out for any fighter */
+static int gauntlet_fight(void) { return sh_fight_mode() == SH_MODE_GAUNTLET && laid_fight(); }
 
 /* ---- The best score: [gauntlet] in achievements.ini --------------------------------------------- */
 static void ini_path(char *out, size_t n) {
@@ -665,7 +667,7 @@ static int box_font(CPUState *cpu) {            /* the box after a Gauntlet: REP
     return 0;
 }
 int sh_gauntlet_font(CPUState *cpu) {
-    if (g_psx_ram && rd32(MODULE) == 4u) return gauntlet_fight() && ST->phase == 3u ? box_font(cpu) : 0;
+    if (g_psx_ram && rd32(MODULE) == 4u) return gauntlet_fight() && ST->phase == 3u ? box_font(cpu) : sh_practice_font(cpu);
     if (!g_psx_ram || rd32(MODULE) != 0x12u || sh_online_session()) return 0;   /* online: not a byte of this */
     const uint32_t text = cpu->gpr[6], ra = cpu->gpr[31];
     if (ra == 0x801A21D8u && text == TEXT_MODE_SELECT) {
@@ -679,17 +681,18 @@ int sh_gauntlet_font(CPUState *cpu) {
         const int right = (pad & 0x2000u) != 0, left = (pad & 0x8000u) != 0;
         if (c != 0) g->chosen = 0;
         if (right == left) return 0;
-        if (right && c == 0 && !g->chosen) { g->chosen = 1; wr16(cur, 0xFFFFu); wr16(0x001BE2CAu, 0xFFFFu); }        /* COMPUTER > GAUNTLET */
-        else if (left && c == 1) { g->chosen = 1; }                                                                   /* TWO PLAYERS > GAUNTLET */
-        else if (left && c == 0 && g->chosen) { g->chosen = 0; wr16(cur, 1u); wr16(0x001BE2CAu, 0xFFFFu); }          /* GAUNTLET > COMPUTER */
+        /* COMPUTER, GAUNTLET, PRACTICE, TWO PLAYERS: the first three are all the game's row 0 */
+        if (right && c == 0 && g->chosen < SH_MODE_PRACTICE) { g->chosen++; wr16(cur, 0xFFFFu); wr16(0x001BE2CAu, 0xFFFFu); }
+        else if (left && c == 1) { g->chosen = SH_MODE_PRACTICE; }
+        else if (left && c == 0 && g->chosen) { g->chosen--; wr16(cur, 1u); wr16(0x001BE2CAu, 0xFFFFu); }
         else if (c == 0) g->chosen = 0;
         return 0;
     }
-    if (!sh_gauntlet_on()) return 0;
+    if (!sh_fight_mode()) return 0;
     if (ra == 0x801A27F4u && text == TEXT_VS) return 1;
     if (ra == 0x801A2820u && text == TEXT_COMPUTER) {
         const uint32_t at = TEXT_AT + 96u;
-        memcpy(g_psx_ram + at, "GAUNTLET\0\0\0\0", 12);
+        memcpy(g_psx_ram + at, sh_fight_mode() == SH_MODE_PRACTICE ? "PRACTICE\0\0\0\0" : "GAUNTLET\0\0\0\0", 12);
         cpu->gpr[4] = 96u; cpu->gpr[6] = 0x80000000u | at;
     }
     return 0;
@@ -698,9 +701,10 @@ int sh_gauntlet_font(CPUState *cpu) {
 /* Before the fight's data is loaded (0x80014E18, from sh_bossstyle.c): who starts, and in which style. */
 void sh_gauntlet_load(void) {
     if (ready() && !sh_online_session()) ST->laid = 0;
-    if (!gauntlet_fight()) return;
+    if (!laid_fight()) return;
     if (!files()) { fprintf(stdout, "shaolin: gauntlet: the disc's files can't be read\n"); fflush(stdout); ST->chosen = 0; return; }
     State *g = ST;
+    if (g->chosen == SH_MODE_PRACTICE) { g->phase = 0; sh_practice_load(); return; }
     if (!g->rng) g->rng = rd32(VBLANKS) | 1u;
     g->rng ^= rd32(VBLANKS) * 2654435761u; if (!g->rng) g->rng = 1u;
     g->phase = 0;
@@ -713,7 +717,8 @@ void sh_gauntlet_load(void) {
 /* 0x8003F084, a thread's end of frame. In the loader, between two fighters, $s7 is the heap. */
 void __real_func_8003F084(CPUState *cpu);
 void __wrap_func_8003F084(CPUState *cpu) {
-    if (cpu->gpr[31] == RA_LOADER_YIELD && (cpu->pc == 0u || cpu->pc == 0x8003F084u) && g_psx_ram && gauntlet_fight()) {
+    if ((cpu->pc == 0u || cpu->pc == 0x8003F084u) && g_psx_ram) sh_practice_yield(cpu);
+    if (cpu->gpr[31] == RA_LOADER_YIELD && (cpu->pc == 0u || cpu->pc == 0x8003F084u) && g_psx_ram && laid_fight()) {
         const uint32_t k = cpu->gpr[20], at = HEAP + SLOT_BYTES * k;
         if (k >= 1u && k < 4u && at >= cpu->gpr[23]) { cpu->gpr[23] = at; ST->laid |= (uint8_t)(1u << k); }
     }
@@ -729,7 +734,7 @@ void __wrap_func_8003F084(CPUState *cpu) {
 }
 void __real_func_800141C4(CPUState *cpu);
 void __wrap_func_800141C4(CPUState *cpu) {      /* where the styles' data goes: after the fourth slot */
-    if (cpu->gpr[31] == RA_LOADER_END && (cpu->pc == 0u || cpu->pc == 0x800141C4u) && g_psx_ram && gauntlet_fight()) {
+    if (cpu->gpr[31] == RA_LOADER_END && (cpu->pc == 0u || cpu->pc == 0x800141C4u) && g_psx_ram && laid_fight()) {
         const uint32_t at = HEAP + SLOT_BYTES * 4u;
         if (at >= cpu->gpr[5]) { cpu->gpr[5] = at; ST->laid |= 0x10u; }
     }
@@ -765,6 +770,10 @@ void __wrap_func_8001D944(CPUState *cpu) {
         }
         if (ra == RA_BANNER && g->phase == 3u) banner(cpu);
         words(cpu);
+    } else if ((ra == RA_INTRO || ra == RA_FIGHT) && (cpu->pc == 0u || cpu->pc == 0x8001D944u) && g_psx_ram &&
+               rd32(MODULE) == 4u && laid_fight()) {
+        if (ra == RA_INTRO && ST->laid != ALL_LAID) ST->chosen = 0;   /* not a fight that was loaded for this */
+        else sh_practice_frame(cpu, ra == RA_INTRO ? 1 : 2);
     }
     __real_func_8001D944(cpu);
 }
@@ -802,6 +811,38 @@ void __wrap_func_8002F414(CPUState *cpu) {
     }
     __real_func_8002F414(cpu);
 }
+
+/* ---- For PRACTICE (sh_fight.h) -------------------------------------------------------------------- */
+int sh_fight_load_character(CPUState *cpu, int slot, uint8_t id) { return files() && load_character(cpu, slot, id); }
+int sh_fight_load_style(uint8_t style) { return load_style(style); }
+void sh_fight_set_style(uint8_t style) { ST->style = style; }
+void sh_fight_park(int slot) { park(slot); }
+void sh_fight_move(CPUState *cpu, int slot, uint32_t n) {
+    const Held held = hold(cpu);
+    psx_mod_call_guest(cpu, 0x8002203Cu, cpu->gpr[31], 0x80000000u | F(slot), 0x800680F8u, n, 0u);
+    release(cpu, &held);
+}
+void sh_fight_say(CPUState *cpu, int x, int y, uint32_t colour, const char *t) {
+    const uint32_t at = 0x0000E600u;            /* after the two modes' state; the routine has read it when it returns */
+    char b[40] = {0}; snprintf(b, sizeof b, "%s", t); memcpy(g_psx_ram + at, b, sizeof b);
+    if (!b[0]) return;
+    const Held held = hold(cpu);
+    psx_mod_call_guest(cpu, FONT_FN, cpu->gpr[31], (uint32_t)x, (uint32_t)y, 0x80000000u | at, colour);
+    release(cpu, &held);
+}
+const uint8_t *sh_fight_over_entry(uint32_t i, uint32_t *bytes) { return files() ? entry(over_fld, over_n, i, bytes) : NULL; }
+const char *sh_fight_name(uint8_t id) { return name_of(id); }
+int sh_fight_woman(uint8_t id) { return woman(id); }
+int sh_fight_roster_n(void) { return (int)(COUNT(students) + COUNT(masters) + COUNT(bosses) + COUNT(town)); }
+uint8_t sh_fight_roster(int place, const char **name) {
+    const struct { const Who *w; uint32_t n; } g[] = {{students, COUNT(students)}, {masters, COUNT(masters)}, {bosses, COUNT(bosses)}, {town, COUNT(town)}};
+    uint32_t p = place < 0 || place >= sh_fight_roster_n() ? 0u : (uint32_t)place;
+    int i = 0;
+    while (p >= g[i].n) p -= g[i++].n;
+    if (name) *name = g[i].w[p].name;
+    return g[i].w[p].id;
+}
+int sh_fight_place(uint8_t id) { for (int i = 0; i < sh_fight_roster_n(); i++) if (sh_fight_roster(i, NULL) == id) return i; return 0; }
 
 /* Every VBlank: back at the title, or in the story, nothing is left over. */
 void sh_gauntlet_vblank(void) {

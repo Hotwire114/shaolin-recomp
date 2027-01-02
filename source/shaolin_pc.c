@@ -116,8 +116,10 @@ int sh_ws_hud_ranks(void) {
     const uint32_t id = sh_word(SH_MODULE_SLOT);
     return id == 9u ? 5 : id == SH_MODULE_BATTLE ? 3 : 1;
 }
-/* Field panels wider than half the screen (the dialogue box fill, 470 x 106) are HUD too. */
-int sh_ws_big_ui(void) { return g_psx_ram && sh_word(SH_MODULE_SLOT) == 9u; }
+/* Field panels wider than half the screen (the dialogue box fill, 470 x 106) are HUD too, and so is
+ * the menu of PRACTICE (sh_practice.c). */
+int sh_ws_panel(int32_t *x, int32_t *y, int32_t *w, int32_t *h);
+int sh_ws_big_ui(void) { return g_psx_ram && (sh_word(SH_MODULE_SLOT) == 9u || sh_ws_panel(NULL, NULL, NULL, NULL)); }
 static int sh_gameplay(void) {
     if (!g_psx_ram) return 0;
     uint32_t id = sh_word(SH_MODULE_SLOT);

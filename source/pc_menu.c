@@ -208,6 +208,7 @@ uint16_t sh_keyboard_word(void);   /* sh_window.cpp */
 uint16_t sh_mm_pad(uint16_t buttons);   /* sh_mainmenu.c: QUIT row, camera question */
 uint16_t sh_online_flow(int slot, uint16_t buttons);   /* sh_mainmenu.c: online, straight to Versus */
 int sh_online_flow_test(void);
+uint16_t sh_practice_pad(int slot, uint16_t buttons);   /* sh_practice.c: its menu */
 void sh_ach_pad(int slot, uint16_t buttons);   /* sh_achievements.c: controllers used in a fight */
 void __wrap_sio_set_pad_state_slot(int slot, uint16_t buttons) {
     sh_ach_pad(slot, buttons);
@@ -217,6 +218,7 @@ void __wrap_sio_set_pad_state_slot(int slot, uint16_t buttons) {
     if (sh_online_session()) { __real_sio_set_pad_state_slot(slot, sh_online_flow(slot, buttons)); return; }
     if (sh_online_flow_test()) { __real_sio_set_pad_state_slot(slot, sh_online_flow(slot, buttons)); return; }
     if (slot == 0) { buttons &= sh_keyboard_word(); buttons = mouse_apply(buttons); buttons = sh_mm_pad(buttons); }   /* pad + keyboard + mouse */
+    buttons = sh_practice_pad(slot, buttons);
     pad_menu(slot, buttons);
 }
 static void pad_menu(int slot, uint16_t buttons) {
